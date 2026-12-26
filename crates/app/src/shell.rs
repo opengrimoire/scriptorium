@@ -419,10 +419,10 @@ impl Shell {
         let texts = texts(cx);
         let space = Space::in_window(window);
         let practice = self.store.read(cx).settings().place.practice;
-        let (picture, label) = if theme(cx).dark {
-            (Icon::Sun, texts.to_light)
+        let picture = if theme(cx).dark {
+            Icon::Sun
         } else {
-            (Icon::Moon, texts.to_dark)
+            Icon::Moon
         };
         // Only the empty space moves the window: a press that moves it is not a click.
         div()
@@ -465,7 +465,7 @@ impl Shell {
                     // The settings have it too.
                     .when(space > Space::Least, |bar| {
                         bar.child(
-                            Button::icon("theme", picture, label)
+                            Button::icon("theme", picture, texts.theme)
                                 .look(Look::Frame)
                                 .on_press(cx.listener(|this, _, window, cx| {
                                     this.toggle_theme(&ToggleTheme, window, cx);
@@ -475,6 +475,7 @@ impl Shell {
                     .child(
                         Button::icon("open-settings", Icon::Settings, texts.settings)
                             .look(Look::Frame)
+                            .open(self.preferences.is_some())
                             .on_press(cx.listener(|this, _, window, cx| {
                                 this.toggle_settings(&OpenSettings, window, cx);
                             })),

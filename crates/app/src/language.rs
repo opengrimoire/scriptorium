@@ -233,8 +233,6 @@ texts! {
     close: "Close", "Cerrar";
     back: "Back", "Volver";
     help: "Explanation", "Explicación";
-    to_light: "Light theme", "Tema claro";
-    to_dark: "Dark theme", "Tema oscuro";
     // Settings.
     settings: "Settings", "Ajustes";
     appearance: "Appearance", "Apariencia";
