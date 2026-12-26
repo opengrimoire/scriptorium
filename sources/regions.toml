@@ -1,0 +1,6 @@
+# The names of the regions, in the order of the map.
+region = [
+  { id = "us", en = "United States", es = "Estados Unidos" },
+  { id = "mx", en = "Mexico", es = "México" },
+  { id = "practice", en = "Practice", es = "Práctica" },
+]

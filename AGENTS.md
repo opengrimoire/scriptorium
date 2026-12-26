@@ -2,7 +2,7 @@
 
 Scriptorium collects public data from official sources, shows what is saved, missing or expected next, and records where every file came from. It is the shared source of data for all Open Grimoire projects. It is free and open source (Apache 2.0).
 
-There is no code yet. This file holds the direction.
+The app shows the data that exists and runs a practice source with invented data. No script contacts a real source yet.
 
 ## How to read this file
 
@@ -39,9 +39,14 @@ Scriptorium does that work once, in the open:
 - The program enforces a safe limit for each source, below what we know or believe the server accepts. The configuration can make a run slower, never faster than the limit. Only a change in the code can pass it.
 - People can compare their own result with ours and tell us about a difference.
 - At CNBV (Mexico), the shortest random wait between requests is 30 seconds.
-- When a run stops for any reason, the program sends a notification and does not continue. Everything that it already downloaded stays.
-- Before a run, the person chooses whether it stops for a review after each report or continues to the end of the plan.
+- When a run stops for any reason, the program sends a notification and does not continue. Everything that it already downloaded stays. The notification arrives only on the computer with the app, while the app is open. If the app was closed or disconnected, it tells the person when it connects again.
+- Before a run, the person chooses whether it stops for a review after each report or continues to the end of the plan. A run without reviews also continues when the computer with the app disconnects. A refusal, an error or an unexpected answer still stops it.
+- After a power cut, no run continues alone. The app shows what was saved and what is missing, and a person starts a new run for the rest. Each file is on the disk before the next request goes out.
 - The program is a desktop app, never a mobile one. It shows the data and manages the pipelines. It can also have a few screens that explain the pipelines, and nothing else.
+- Everything is in Rust, with two parts. The collector has the scripts, the limits, the files and their records, and works without a display. The app only shows its state and sends it commands. The interface uses GPUI.
+- The app starts the collector on the same computer, or on another one through SSH. The collector never opens a network port.
+- The interface has little text. The title of a view is only its name, and an explanation belongs in the tooltip of a `?` icon.
+- A person can open each item of the map and see its extracted numbers and its original file.
 - The first data is the financial statements of public companies, from the United States and Mexico. All countries come later.
 - The first systems are Linux and Windows. macOS comes later.
 
@@ -49,9 +54,6 @@ Scriptorium does that work once, in the open:
 
 - The files that people download are signed.
 - The limit also counts earlier runs, so a restart or a second process cannot pass it.
-- Everything is in Rust, with two parts. The collector has the scripts, the limits, the files and their records, and works without a display. The app only shows its state and sends it commands.
-- The app starts the collector on the same computer, or on another one through SSH. The collector never opens a network port.
-- The interface uses GPUI. A small trial decides it, and Slint is the alternative.
 - Work is organized by source, not by grimoire, because one source can serve several. Each source has its script, region, state (working, broken or retired) and wait times.
 - Scriptorium gives checked data, and each grimoire gives it meaning. For example, financial ratios stay in Finance Grimoire.
 - Each item on the map has one state: missing, downloaded, read, checked or published. Expected items show their date.
@@ -61,9 +63,7 @@ Scriptorium does that work once, in the open:
 
 **Open:**
 
-- The other libraries.
-- Where a notification arrives: only on the computer with the app, or also on a phone.
-- What a run does when the computer with the app disconnects from the collector.
+- The library that sends the requests of a real script.
 - Where the published files are, and which project signs them.
 
 ## Rules for sources
@@ -106,12 +106,12 @@ Scriptorium does that work once, in the open:
 - Tests sit next to the code and describe behavior.
 - Use `pnpm` for web code and `uv` for Python, never `npm` or `pip` directly.
 - Before you add a dependency, check its license, maintenance and advisories. Ask before you add one that ships to users.
-- Do not copy code from GPL or AGPL projects. Finance Grimoire and Ganbaru are AGPL, so the maintainer must approve each part that moves here.
+- Do not copy code from GPL or AGPL projects. The exception is Finance Grimoire and Ganbaru: the maintainer is their only author and approved the reuse of their colors, icons and code that reads data. Ask before you move anything else.
 - Comments describe the current code, not its history. There are no compatibility layers until there are users.
 
 ## Working rules
 
-- The maintainer follows this project closely. Work in small steps, show each result, and wait for an answer before the next step. Do not run a long plan alone.
+- The maintainer follows this project closely. Work in small steps, show each result, and wait for an answer before the next step. Do not run a long plan alone, unless the maintainer asks for it.
 - The maintainer's first language is not English. Ask when a request is unclear or has more than one relevant meaning. A question is not a request to change something.
 - Challenge a technical choice when you see a better option, and explain why. Check current sources, because pages, libraries and terms change.
 - Work in short-lived topic branches from `dev`, with neutral names such as `feat/data-map`. Open pull requests into `dev`. Do not push directly to `dev` or `main`, and merge only when the maintainer asks.

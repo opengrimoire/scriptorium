@@ -10,3 +10,6 @@ goal/
 !.env.example
 *.pem
 *.key
+
+# Results of the build
+/target/

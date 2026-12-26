@@ -1,0 +1,55 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+license = "Apache-2.0"
+repository = "https://github.com/opengrimoire/scriptorium"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+
+[workspace.dependencies]
+scriptorium-protocol = { path = "crates/protocol" }
+
+# The versions of the interface change together, and each one can break the others.
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", default-features = false }
+
+base64 = "0.23.1"
+dirs = "6.0.0"
+getrandom = "0.4.4"
+jiff = { version = "0.2.46", features = ["serde"] }
+parquet = { version = "60.2.0", default-features = false, features = ["zstd"] }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
+rustix = { version = "1.1.7", features = ["fs"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.11.3"
+sys-locale = "0.3.2"
+tempfile = "3.27.0"
+thiserror = "2.0.24"
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
+
+# Full debug information makes the build folder several gigabytes larger.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "symbols"
+panic = "unwind"

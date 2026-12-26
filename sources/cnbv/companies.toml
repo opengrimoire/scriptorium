@@ -1,0 +1,13 @@
+# The companies of the map. The id is the ticker in the lists of CNBV.
+company = [
+  { id = "WALMEX", name = "Walmart de México" },
+  { id = "AMX", name = "América Móvil" },
+  { id = "FEMSA", name = "FEMSA" },
+  { id = "KOF", name = "Coca-Cola FEMSA" },
+  { id = "BIMBO", name = "Grupo Bimbo" },
+  { id = "KIMBER", name = "Kimberly-Clark de México" },
+  { id = "ASUR", name = "Aeropuertos del Sureste" },
+  { id = "GMEXICO", name = "Grupo México" },
+  { id = "CEMEX", name = "Cemex" },
+  { id = "GRUMA", name = "Gruma" },
+]

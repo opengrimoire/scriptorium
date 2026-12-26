@@ -1,0 +1,235 @@
+//! Executions of a script: their plan, their state and their log.
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::{Quarter, SourceId, Wait, Work};
+
+/// Number of an execution. It never changes and is never used again.
+pub type RunId = i64;
+
+/// Work that a person asks for. The collector answers with the plan that it would follow.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Order {
+    /// Source to ask.
+    pub source: SourceId,
+    /// Reports to get.
+    pub targets: Vec<Target>,
+    /// Usual wait between two requests.
+    pub wait: Wait,
+    /// Tells whether the run waits for a person after each report.
+    pub review: bool,
+    /// The stopped run that this one continues.
+    pub continues: Option<RunId>,
+    /// What a practice run meets. A real run has none.
+    pub practice: Option<Practice>,
+}
+
+/// One report to get.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Target {
+    /// Company, by its short name.
+    pub company: String,
+    /// Quarter on the map.
+    pub quarter: Quarter,
+}
+
+/// What a practice run meets on its way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Practice {
+    /// All answers are good.
+    #[default]
+    Good,
+    /// The source refuses a request.
+    Refusal,
+    /// The source answers with something else.
+    Unexpected,
+    /// The computer loses its power.
+    PowerCut,
+}
+
+/// What a run will do. A person confirms exactly this.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Plan {
+    /// The order, with the waits that the code allows.
+    pub order: Order,
+    /// Amount of work.
+    pub work: Work,
+    /// Requests since the last rest, before this run.
+    pub since_rest: u32,
+    /// Reports that are here already, which the run does not ask for again.
+    pub already_here: u32,
+    /// Fingerprint of the plan. The collector starts only the plan that it made.
+    pub fingerprint: String,
+    /// Why the run cannot start, if it cannot.
+    pub blocked: Option<Blocked>,
+}
+
+/// Why a run cannot start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Blocked {
+    /// The program does not have the script yet.
+    NoScript,
+    /// Another program runs the script.
+    Elsewhere,
+    /// Another run uses the source.
+    Busy,
+    /// All the reports are here.
+    NothingToGet,
+    /// The disk does not have enough free space.
+    DiskFull,
+}
+
+/// State of a run. Only the program that holds the lock of the source changes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RunState {
+    /// A request is on its way.
+    Requesting,
+    /// The usual wait before a request.
+    Waiting {
+        /// When the wait ends.
+        until: Timestamp,
+    },
+    /// A long pause.
+    Resting {
+        /// When the pause ends.
+        until: Timestamp,
+    },
+    /// A person must look at the last report.
+    Review,
+    /// It ended before its plan was complete. It never starts again: a new run continues it.
+    Stopped {
+        /// Why it ended.
+        reason: StopReason,
+    },
+    /// It completed its plan.
+    Finished,
+}
+
+impl RunState {
+    /// Tells whether the run cannot change any more.
+    #[must_use]
+    pub fn is_over(&self) -> bool {
+        matches!(self, Self::Stopped { .. } | Self::Finished)
+    }
+}
+
+/// Why a run ended before its plan was complete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    /// A person stopped it.
+    Person,
+    /// The source refused a request.
+    Refused,
+    /// The source answered with something that the script does not know.
+    Unexpected,
+    /// The connection failed.
+    Connection,
+    /// The disk is full, or it failed.
+    Disk,
+    /// The program or the computer went off.
+    Interrupted,
+}
+
+/// A run, without its log.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Run {
+    /// Its number.
+    pub id: RunId,
+    /// The confirmed plan.
+    pub plan: Plan,
+    /// When it started.
+    pub started: Timestamp,
+    /// When it ended.
+    pub ended: Option<Timestamp>,
+    /// Its state.
+    pub state: RunState,
+    /// Requests that went out.
+    pub requests: u32,
+    /// Reports that it saved.
+    pub saved: u32,
+    /// Bytes that it saved.
+    pub bytes: u64,
+    /// The report that it works on, or the last one.
+    pub current: Option<Target>,
+}
+
+/// One line of the log of a run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    /// Position in the log of the run, from 1.
+    pub number: u32,
+    /// When it happened.
+    pub at: Timestamp,
+    /// The report that it is about.
+    pub target: Option<Target>,
+    /// What happened.
+    pub event: Event,
+}
+
+/// What happened in a run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Event {
+    /// The run started.
+    Started,
+    /// A wait started.
+    Waited {
+        /// Length in milliseconds.
+        millis: u64,
+        /// Tells whether it is a long pause.
+        rest: bool,
+    },
+    /// A request is about to go out. It is written first, so a power cut cannot hide a request.
+    Request {
+        /// Position of the step in the pipeline.
+        step: u16,
+        /// Address that it asks.
+        address: String,
+    },
+    /// The source answered.
+    Answer {
+        /// Status of the answer, for example 200.
+        status: u16,
+        /// Size of the answer.
+        bytes: u64,
+        /// Time that the source needed, in milliseconds.
+        millis: u64,
+    },
+    /// A file is on the disk.
+    Saved {
+        /// Path in the data folder.
+        path: String,
+        /// Size of the file.
+        bytes: u64,
+        /// SHA-256 of the file.
+        checksum: String,
+    },
+    /// The run waits for a person.
+    ReviewAsked,
+    /// A person accepted the report.
+    Accepted,
+    /// The run ended before its plan was complete.
+    Stopped {
+        /// Why it ended.
+        reason: StopReason,
+        /// Technical detail, if there is any.
+        detail: Option<String>,
+    },
+    /// The run completed its plan.
+    Finished,
+}
+
+/// What a person tells a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Command {
+    /// Stop before the next request.
+    Stop,
+    /// The last report is good. Continue.
+    Accept,
+}
