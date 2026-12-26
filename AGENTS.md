@@ -38,16 +38,20 @@ Scriptorium does that work once, in the open:
 - Running a script against a source is only for the maintainer, and for contributors who want to verify or repair something. The program explains the effect on the public server and asks for a clear confirmation first.
 - The program enforces a safe limit for each source, below what we know or believe the server accepts. The configuration can make a run slower, never faster than the limit. Only a change in the code can pass it.
 - People can compare their own result with ours and tell us about a difference.
-- The program is a page in the browser. The machine that has the data serves it.
+- At CNBV (Mexico), the shortest random wait between requests is 30 seconds.
+- When a run stops for any reason, the program sends a notification and does not continue. Everything that it already downloaded stays.
+- Before a run, the person chooses whether it stops for a review after each report or continues to the end of the plan.
+- The program is a desktop app, never a mobile one. It shows the data and manages the pipelines. It can also have a few screens that explain the pipelines, and nothing else.
 - The first data is the financial statements of public companies, from the United States and Mexico. All countries come later.
-- The first systems are Linux and Windows.
+- The first systems are Linux and Windows. macOS comes later.
 
 **Proposed:**
 
 - The files that people download are signed.
 - The limit also counts earlier runs, so a restart or a second process cannot pass it.
-- The page can start downloads, so only its own machine can reach it. The maintainer opens it from another computer through an SSH tunnel.
-- A desktop app can come later, with the same interface.
+- Everything is in Rust, with two parts. The collector has the scripts, the limits, the files and their records, and works without a display. The app only shows its state and sends it commands.
+- The app starts the collector on the same computer, or on another one through SSH. The collector never opens a network port.
+- The interface uses GPUI. A small trial decides it, and Slint is the alternative.
 - Work is organized by source, not by grimoire, because one source can serve several. Each source has its script, region, state (working, broken or retired) and wait times.
 - Scriptorium gives checked data, and each grimoire gives it meaning. For example, financial ratios stay in Finance Grimoire.
 - Each item on the map has one state: missing, downloaded, read, checked or published. Expected items show their date.
@@ -57,7 +61,9 @@ Scriptorium does that work once, in the open:
 
 **Open:**
 
-- The languages and libraries.
+- The other libraries.
+- Where a notification arrives: only on the computer with the app, or also on a phone.
+- What a run does when the computer with the app disconnects from the collector.
 - Where the published files are, and which project signs them.
 
 ## Rules for sources
