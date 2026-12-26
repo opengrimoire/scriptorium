@@ -8,7 +8,7 @@ use gpui::{
     StyleRefinement, Toggled, Window, anchored, deferred, div, point, prelude::*, px, svg,
 };
 
-use crate::assets::Icon;
+use crate::assets::{FONT, Icon};
 use crate::language::texts;
 use crate::theme::{theme, u};
 
@@ -283,6 +283,8 @@ pub fn tooltip_box(lines: impl IntoIterator<Item = (SharedString, bool)>, cx: &A
         .border_color(colors.rule)
         .bg(colors.raised)
         .shadow_md()
+        // A tooltip is outside of the view that sets the font.
+        .font_family(FONT)
         .note()
         .children(lines.into_iter().map(|(line, strong)| {
             div()

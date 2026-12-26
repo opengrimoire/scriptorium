@@ -127,12 +127,13 @@ fn share(part: u64, whole: u64) -> f32 {
 /// A percentage that says 0 or 100 only when it is exact.
 fn percent(part: u64, whole: u64) -> String {
     let exact = share(part, whole) * 100.0;
-    let shown = if part > 0 && part < whole {
-        exact.round().clamp(1.0, 99.0)
+    if part > 0 && exact < 1.0 {
+        "<1%".to_owned()
+    } else if part < whole && exact > 99.0 {
+        ">99%".to_owned()
     } else {
-        exact
-    };
-    format!("{shown:.0}%")
+        format!("{exact:.0}%")
+    }
 }
 
 /// A bar for each region, with a part for each state.
@@ -499,8 +500,8 @@ mod tests {
     #[test]
     fn a_percentage_is_100_only_when_nothing_is_missing() {
         assert_eq!(percent(0, 605), "0%");
-        assert_eq!(percent(1, 605), "1%");
-        assert_eq!(percent(604, 605), "99%");
+        assert_eq!(percent(1, 605), "<1%");
+        assert_eq!(percent(604, 605), ">99%");
         assert_eq!(percent(605, 605), "100%");
         assert_eq!(percent(0, 0), "0%");
     }

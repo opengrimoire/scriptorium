@@ -137,7 +137,8 @@ pub fn measure(folder: &Path) -> Result<(u64, u64)> {
     Ok(total)
 }
 
-/// Counts the half written files in a folder and those below it. A folder that does not exist has none.
+/// Counts the half written files in a folder and those below it that have no complete file beside them.
+/// A folder that does not exist has none.
 ///
 /// # Errors
 ///
@@ -151,7 +152,10 @@ pub fn count_parts(folder: &Path) -> Result<u32> {
         let path = entry.map_err(Error::at(folder))?.path();
         if path.is_dir() {
             count += count_parts(&path)?;
-        } else if path.extension().is_some_and(|ending| ending == PART) {
+        } else if path.extension().is_some_and(|ending| ending == PART)
+            // The name ends with the number of the try and the ending of a part.
+            && !path.with_extension("").with_extension("").exists()
+        {
             count += 1;
         }
     }
@@ -184,8 +188,13 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("b.zip");
         fs::write(folder.path().join("b.zip.1.part"), b"a").unwrap();
-        write_new(&path, b"abc", || Ok::<(), Error>(())).unwrap();
         assert_eq!(count_parts(folder.path()).unwrap(), 1);
+        write_new(&path, b"abc", || Ok::<(), Error>(())).unwrap();
+        assert_eq!(
+            count_parts(folder.path()).unwrap(),
+            0,
+            "a later try saved the file"
+        );
         assert_eq!(measure(folder.path()).unwrap(), (2, 4));
     }
 }
