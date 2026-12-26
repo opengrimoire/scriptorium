@@ -16,6 +16,7 @@ use crate::cells::sample;
 use crate::copy::{CopyError, FileCopy, plain_name};
 use crate::figures::{MISSING, Scale, currency, period, shown};
 use crate::language::{language, size, texts};
+use crate::shell::Back;
 use crate::store::{Link, Store};
 use crate::theme::{theme, u};
 use crate::ui::{
@@ -315,10 +316,13 @@ impl Render for ReportView {
         let colors = theme(cx);
         let texts = texts(cx);
         let Some((company, report)) = self.report(cx) else {
-            return in_the_middle([div()
-                .text_color(colors.text_2)
-                .child(texts.not_found)
-                .into_any_element()]);
+            return in_the_middle([
+                back_button(cx).into_any_element(),
+                div()
+                    .text_color(colors.text_2)
+                    .child(texts.not_found)
+                    .into_any_element(),
+            ]);
         };
         let (company, report) = (company.clone(), report.clone());
         let content = match &self.sections {
@@ -347,6 +351,11 @@ fn message(text: &'static str, cx: &App) -> impl IntoElement + use<> {
         .text_color(theme(cx).text_2)
         .child(text)
         .into_any_element()])
+}
+
+fn back_button(cx: &App) -> Button {
+    Button::icon("back", Icon::Back, texts(cx).back)
+        .on_press(|_, window, cx| window.dispatch_action(Box::new(Back), cx))
 }
 
 /// Parts of the view.
@@ -385,6 +394,7 @@ impl ReportView {
                     .flex()
                     .items_center()
                     .gap(u(8.0))
+                    .child(back_button(cx))
                     .child(
                         div()
                             .title()

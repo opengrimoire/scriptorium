@@ -9,14 +9,12 @@ use gpui::{
 use crate::assets::Icon;
 use crate::language::texts;
 use crate::theme::{theme, u};
-use crate::ui::{TOOLTIP_DELAY, icon, tooltip};
+use crate::ui::{SMALL_CONTROL, TOOLTIP_DELAY, icon, tooltip};
 
 /// Space around the window for its shadow, where the pointer changes the size.
 const EDGE: Pixels = px(10.0);
 /// Radius of the corners.
 const RADIUS: Pixels = px(12.0);
-/// Size of a button of the window.
-const BUTTON: f32 = 28.0;
 
 /// Puts the content in a window that draws its own edges when the system does not.
 pub fn frame(content: impl IntoElement, window: &mut Window, cx: &App) -> AnyElement {
@@ -59,27 +57,49 @@ pub fn frame(content: impl IntoElement, window: &mut Window, cx: &App) -> AnyEle
                 window.start_window_resize(edge);
             }
         })
-        .child(
-            round(
-                inside,
-                tiling.top || tiling.left,
-                tiling.top || tiling.right,
-            )
-            .when(!(tiling.bottom || tiling.left), |div| {
-                div.rounded_bl(RADIUS)
-            })
-            .when(!(tiling.bottom || tiling.right), |div| {
-                div.rounded_br(RADIUS)
-            })
-            .child(content),
-        )
+        .child(round_as_window(inside, window).child(content))
         .into_any()
 }
 
-fn round(inside: Div, left_is_tiled: bool, right_is_tiled: bool) -> Div {
-    inside
-        .when(!left_is_tiled, |div| div.rounded_tl(RADIUS))
-        .when(!right_is_tiled, |div| div.rounded_tr(RADIUS))
+/// The window without the space for its shadow.
+pub fn inside(window: &Window) -> Bounds<Pixels> {
+    let size = window.viewport_size();
+    let Decorations::Client { tiling } = window.window_decorations() else {
+        return Bounds::new(point(px(0.0), px(0.0)), size);
+    };
+    let space = |tiled: bool| if tiled { px(0.0) } else { EDGE };
+    Bounds::from_corners(
+        point(space(tiling.left), space(tiling.top)),
+        point(
+            size.width - space(tiling.right),
+            size.height - space(tiling.bottom),
+        ),
+    )
+}
+
+/// Rounds the corners of a part that covers the whole window. GPUI does not cut it at those corners.
+pub fn round_as_window<T: Styled + FluentBuilder>(part: T, window: &Window) -> T {
+    let Decorations::Client { tiling } = window.window_decorations() else {
+        return part;
+    };
+    round_bottom_as_window(part, window)
+        .when(!(tiling.top || tiling.left), |part| part.rounded_tl(RADIUS))
+        .when(!(tiling.top || tiling.right), |part| {
+            part.rounded_tr(RADIUS)
+        })
+}
+
+/// Rounds the corners of a part that covers the bottom of the window.
+pub fn round_bottom_as_window<T: Styled + FluentBuilder>(part: T, window: &Window) -> T {
+    let Decorations::Client { tiling } = window.window_decorations() else {
+        return part;
+    };
+    part.when(!(tiling.bottom || tiling.left), |part| {
+        part.rounded_bl(RADIUS)
+    })
+    .when(!(tiling.bottom || tiling.right), |part| {
+        part.rounded_br(RADIUS)
+    })
 }
 
 /// Shows the right pointer over the edges.
@@ -230,7 +250,7 @@ fn window_button(
         .flex()
         .items_center()
         .justify_center()
-        .size(u(BUTTON))
+        .size(u(SMALL_CONTROL))
         .rounded(u(6.0))
         .text_color(colors.text_2)
         .hover(move |style| {

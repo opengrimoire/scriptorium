@@ -9,7 +9,7 @@ use scriptorium_protocol::RunId;
 use serde::{Deserialize, Serialize};
 
 use crate::language::Language;
-use crate::theme::Appearance;
+use crate::theme::{Appearance, Percent, TEXT_SIZES, Typeface, ZOOMS};
 
 /// Variable that replaces the folder of the configuration. The collector uses the same one.
 const CONFIG_VARIABLE: &str = "SCRIPTORIUM_CONFIG";
@@ -24,6 +24,9 @@ pub struct Settings {
     pub appearance: Appearance,
     /// None is the language of the system.
     pub language: Option<Language>,
+    pub zoom: Percent,
+    pub text_size: Percent,
+    pub font: Typeface,
     pub place: Place,
     /// Computers that have a collector, with its path there.
     pub hosts: BTreeMap<String, String>,
@@ -101,13 +104,16 @@ impl SettingsFile {
                 return Settings::default();
             }
         };
-        toml::from_str(&text).unwrap_or_else(|error| {
+        let mut settings: Settings = toml::from_str(&text).unwrap_or_else(|error| {
             eprintln!("The settings are damaged: {error}");
             if let Err(error) = std::fs::rename(&self.0, self.0.with_extension("damaged.toml")) {
                 eprintln!("The damaged settings cannot be moved: {error}");
             }
             Settings::default()
-        })
+        });
+        settings.zoom = settings.zoom.nearest(ZOOMS);
+        settings.text_size = settings.text_size.nearest(TEXT_SIZES);
+        settings
     }
 
     /// Writes the settings. The old file stays until the new one is complete.
@@ -134,6 +140,9 @@ mod tests {
         let mut settings = Settings {
             appearance: Appearance::Dark,
             language: Some(Language::Es),
+            zoom: Percent(125),
+            text_size: Percent(110),
+            font: Typeface::Serif,
             place: Place {
                 host: Some("mini".to_owned()),
                 practice: true,
@@ -150,6 +159,26 @@ mod tests {
         );
         file.save(&settings).unwrap();
         assert_eq!(file.load(), settings);
+    }
+
+    #[test]
+    fn a_file_of_another_version_keeps_its_computers() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("app.toml");
+        let hosts = "[hosts]\nmini = \"collector\"\n";
+        std::fs::write(&path, format!("appearance = \"dark\"\n{hosts}")).unwrap();
+        let old = SettingsFile::at(path.clone()).load();
+        assert_eq!(old.zoom, Percent(100));
+        assert_eq!(old.text_size, Percent(100));
+        assert_eq!(old.font, Typeface::Own);
+        assert!(old.hosts.contains_key("mini"));
+        let odd = format!("zoom = 0\ntext_size = 900\nfont = \"other\"\n{hosts}");
+        std::fs::write(&path, odd).unwrap();
+        let odd = SettingsFile::at(path).load();
+        assert_eq!(odd.zoom, Percent(25));
+        assert_eq!(odd.text_size, Percent(130));
+        assert_eq!(odd.font, Typeface::Own);
+        assert!(odd.hosts.contains_key("mini"));
     }
 
     #[test]

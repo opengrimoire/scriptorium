@@ -23,19 +23,27 @@ pub enum Language {
 impl Global for Language {}
 
 impl Language {
+    /// All the languages of the app.
+    pub const ALL: [Self; 2] = [Self::En, Self::Es];
+
     /// The language of the system, or English.
     pub fn of_system() -> Self {
-        match sys_locale::get_locale() {
-            Some(name) if name.to_lowercase().starts_with("es") => Self::Es,
+        sys_locale::get_locale().map_or(Self::En, |name| Self::of_locale(&name))
+    }
+
+    /// The language of a name such as `es-MX` or `es_MX.UTF-8`, or English.
+    fn of_locale(name: &str) -> Self {
+        match name.split(['-', '_', '.']).next() {
+            Some(base) if base.eq_ignore_ascii_case("es") => Self::Es,
             _ => Self::En,
         }
     }
 
-    /// The other one.
-    pub fn other(self) -> Self {
+    /// Its name in English, and its own name.
+    pub fn names(self) -> (&'static str, &'static str) {
         match self {
-            Self::En => Self::Es,
-            Self::Es => Self::En,
+            Self::En => ("English", "English"),
+            Self::Es => ("Spanish", "Español"),
         }
     }
 
@@ -227,12 +235,29 @@ texts! {
     help: "Explanation", "Explicación";
     to_light: "Light theme", "Tema claro";
     to_dark: "Dark theme", "Tema oscuro";
-    other_language: "Español", "English";
+    // Settings.
+    settings: "Settings", "Ajustes";
+    appearance: "Appearance", "Apariencia";
+    theme: "Theme", "Tema";
+    app_theme: "App theme", "Tema de la app";
+    of_system: "System", "Sistema";
+    light: "Light", "Claro";
+    dark: "Dark", "Oscuro";
+    zoom: "Zoom", "Zoom";
+    app_zoom: "App zoom", "Zoom de la app";
+    text: "Text", "Texto";
+    font: "Font", "Fuente";
+    serif: "Serif", "Con serifas";
+    mono: "Monospace", "Monoespaciada";
+    text_size: "Text size", "Tamaño del texto";
+    language: "Language", "Idioma";
+    app_language: "App language", "Idioma de la app";
+    system_language: "System language", "Idioma del sistema";
+    reset: "Reset", "Restablecer";
     // Places and connection.
     here: "This computer", "Este equipo";
     practice: "Practice", "Práctica";
     practice_help: "Invented data on that computer, with its own folder. Nothing goes to the internet.", "Datos inventados en esa computadora, con su propia carpeta. Nada sale a internet.";
-    data_in: "Data in", "Datos en";
     connecting: "Connecting", "Conectando";
     disconnected: "Disconnected", "Sin conexión";
     disconnected_help: "The app tries again by itself. A run without reviews continues on the other computer.", "La aplicación lo intenta de nuevo sola. Una ejecución sin revisiones continúa en la otra computadora.";
@@ -463,6 +488,16 @@ mod tests {
     use scriptorium_protocol::Seconds;
 
     use super::*;
+
+    #[test]
+    fn a_locale_gives_the_language_of_its_first_part() {
+        for name in ["es", "es-MX", "es_ES.UTF-8", "ES"] {
+            assert_eq!(Language::of_locale(name), Language::Es);
+        }
+        for name in ["en-US", "est-EE", "C", ""] {
+            assert_eq!(Language::of_locale(name), Language::En);
+        }
+    }
 
     #[test]
     fn a_duration_has_two_units_at_most() {
