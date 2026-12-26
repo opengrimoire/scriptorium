@@ -119,3 +119,29 @@ Scriptorium does that work once, in the open:
 - Write documentation in simplified technical English: short sentences, active voice and one idea per sentence. Use sentence case. Do not hard-wrap paragraphs. Do not use em dashes or double dashes in prose.
 - `goal/` holds local planning notes and is ignored by Git. Never commit it, link to it from tracked files, or delete it.
 - Add build, test and check commands to this file when they exist.
+
+## Commands
+
+You need Rust and `cargo-audit`. On Linux, `.github/scripts/install-linux-tools.sh` installs `cargo-audit` and the system packages.
+
+| Command | What it does |
+| --- | --- |
+| `cargo run -p scriptorium` | Starts the app. Build the workspace first, because the app starts the collector from the same folder. |
+| `cargo build --workspace --locked` | Builds the app and the collector |
+| `cargo fmt --all --check` | Checks the format |
+| `cargo lint` | Checks the code with Clippy. A warning is an error. |
+| `cargo test --workspace --locked` | Runs all tests. They use invented data and never contact a source. |
+| `cargo audit` | Looks for known problems in the dependencies |
+
+The app takes these options and remembers them:
+
+- `--host <name>` uses the collector of another computer, through SSH. The collector must be in `~/.local/bin/` there.
+- `--here` uses the collector of this computer.
+- `--practice` uses invented data, to try runs, refusals and power cuts.
+
+The collector also has commands of its own:
+
+- `scriptorium-collector import-cnbv <list> <first quarter>` reads a list of reports that the maintainer already has.
+- `scriptorium-collector note-refusal <source> <time> <detail>` records a refusal that happened outside the program.
+
+The data is in `~/.local/share/scriptorium/` and the configuration in `~/.config/scriptorium/`. `SCRIPTORIUM_DATA` and `SCRIPTORIUM_CONFIG` replace them. The setting `finance_grimoire` in `collector.toml` is the folder with the data of the United States, and the collector only reads it.
