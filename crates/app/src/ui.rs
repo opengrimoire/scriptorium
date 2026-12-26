@@ -270,6 +270,9 @@ impl Render for Tooltip {
 }
 
 /// The box of a tooltip. The strong lines are the data, and the others explain it.
+///
+/// The lines are blocks, not a flex column: GPUI sizes a column before it knows its width, so the box
+/// would have the height of text that does not wrap.
 pub fn tooltip_box(lines: impl IntoIterator<Item = (SharedString, bool)>, cx: &App) -> Div {
     let colors = theme(cx);
     div()
@@ -277,8 +280,6 @@ pub fn tooltip_box(lines: impl IntoIterator<Item = (SharedString, bool)>, cx: &A
         .px(u(10.0))
         .py(u(6.0))
         .max_w(u(320.0))
-        .flex()
-        .flex_col()
         .rounded(u(6.0))
         .border_1()
         .border_color(colors.rule)
@@ -522,5 +523,65 @@ pub fn warning(text: impl Into<SharedString>, cx: &App) -> Div {
 pub fn open_page(address: &str, cx: &App) {
     if address.starts_with("https://") {
         cx.open_url(address);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::{
+        AvailableSpace, Pixels, Size, TestAppContext, VisualTestContext, WindowAppearance, canvas,
+        size,
+    };
+
+    use super::*;
+    use crate::theme::{Appearance, apply};
+
+    /// The size of a box in the space that GPUI gives to a tooltip.
+    fn measure(
+        cx: &mut VisualTestContext,
+        make: impl FnOnce(&App) -> Div + 'static,
+    ) -> Size<Pixels> {
+        let measured = Rc::new(Cell::new(None));
+        let result = measured.clone();
+        cx.draw(
+            point(px(0.0), px(0.0)),
+            size(px(800.0), px(600.0)),
+            move |_, _| {
+                canvas(
+                    move |_, window, cx| {
+                        result.set(Some(make(cx).into_any_element().layout_as_root(
+                            AvailableSpace::min_size(),
+                            window,
+                            cx,
+                        )));
+                    },
+                    |_, _, _, _| {},
+                )
+            },
+        );
+        measured.get().expect("the canvas was measured")
+    }
+
+    #[gpui::test]
+    fn the_box_of_a_tooltip_has_the_height_of_its_lines(cx: &mut TestAppContext) {
+        cx.update(|cx| apply(Appearance::Light, WindowAppearance::Light, cx));
+        let cx = cx.add_empty_window();
+        let long = || {
+            let text = "It never tries again by itself. ".repeat(6);
+            [
+                ("Stop".into(), true),
+                (text.trim().to_owned().into(), false),
+            ]
+        };
+        let short = measure(cx, |cx| {
+            tooltip_box([("Stop".into(), true), ("Short".into(), false)], cx)
+        });
+        let expected = measure(cx, move |cx| tooltip_box(long(), cx).w(u(320.0)));
+        let actual = measure(cx, move |cx| tooltip_box(long(), cx));
+        assert!(expected.height > short.height, "the long text must wrap");
+        assert_eq!(actual, expected);
     }
 }
