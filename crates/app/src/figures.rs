@@ -36,8 +36,7 @@ impl Scale {
             .flat_map(|row| &row.values)
             .flatten()
             .filter(|value| is_amount(value))
-            .map(|value| zeros_of(&value.text))
-            .filter_map(|zeros| zeros)
+            .filter_map(|value| zeros_of(&value.text))
             .min();
         match zeros {
             Some(6..) => Self::Millions,

@@ -561,7 +561,7 @@ impl Shell {
         let texts = texts(cx);
         let store = self.store.read(cx);
         let (text, detail, lost) = match store.link() {
-            Link::Lost { problem, .. } => {
+            Link::Lost { problem } => {
                 let (text, detail) = match problem {
                     LinkProblem::Name(name) => (texts.unknown_host, name.clone()),
                     LinkProblem::Version { .. } => (texts.other_version, String::new()),

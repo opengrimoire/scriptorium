@@ -16,7 +16,7 @@ use scriptorium_protocol::{
 };
 
 use crate::assets::Icon;
-use crate::language::{Language, Texts, group, language, size, texts};
+use crate::language::{Language, REQUESTS, Texts, group, language, size, texts};
 use crate::plan::{PlanEvent, PlanView};
 use crate::store::Store;
 use crate::theme::{Theme, theme, u};
@@ -410,11 +410,7 @@ impl RunsView {
         let facts = [
             self.source_name(run, cx),
             language.duration(seconds_between(run.started, ended)),
-            format!(
-                "{} {}",
-                group(u64::from(run.requests)),
-                texts.requests.to_lowercase()
-            ),
+            language.count(u64::from(run.requests), &REQUESTS),
             size(run.bytes),
         ];
         div()

@@ -24,7 +24,8 @@ use crate::plan::{PlanEvent, PlanView};
 use crate::store::Store;
 use crate::theme::{ROOT, theme, u};
 use crate::ui::{
-    Button, PANEL, ROW, TOOLTIP_DELAY, TextStyles, fact, help, icon, in_the_middle, tooltip_box,
+    Button, PANEL, ROW, TOOLTIP_DELAY, TextStyles, fact, help, icon, in_the_middle, open_page,
+    tooltip_box,
 };
 
 /// Width of the column with the names.
@@ -966,7 +967,7 @@ impl MapView {
                             div().flex().pt(u(8.0)).child(
                                 Button::new("official", texts.official)
                                     .with_icon(Icon::Open)
-                                    .on_press(move |_, _, cx| cx.open_url(&address)),
+                                    .on_press(move |_, _, cx| open_page(&address, cx)),
                             )
                         }),
                 ),

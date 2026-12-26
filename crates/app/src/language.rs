@@ -6,6 +6,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use scriptorium_protocol::{
     Blocked, CellState, FailureKind, Localized, ReportState, RunState, ScriptState, StopReason,
+    Wait,
 };
 use serde::{Deserialize, Serialize};
 
@@ -103,6 +104,20 @@ impl Language {
         }
     }
 
+    /// A random wait, such as `30 – 60 s`. `times` is how many of them come together.
+    pub fn range(self, wait: Wait, times: u32) -> String {
+        const MINUTE: f64 = 60.0;
+        /// From here on, whole minutes read better than seconds.
+        const LONG: f64 = 5.0 * MINUTE;
+        let from = wait.from.as_f64() * f64::from(times);
+        let to = wait.to.as_f64() * f64::from(times);
+        if from >= LONG && from % MINUTE == 0.0 && to % MINUTE == 0.0 {
+            both_ends(from / MINUTE, to / MINUTE, "min")
+        } else {
+            both_ends(from, to, "s")
+        }
+    }
+
     /// A count with its noun.
     pub fn count(self, count: u64, noun: &Noun) -> String {
         let words = match self {
@@ -110,6 +125,15 @@ impl Language {
             Self::Es => &noun.es,
         };
         format!("{} {}", group(count), words[usize::from(count != 1)])
+    }
+}
+
+/// Two numbers with one unit, or only one if they are the same.
+fn both_ends(from: f64, to: f64, unit: &str) -> String {
+    if to > from {
+        format!("{from} – {to} {unit}")
+    } else {
+        format!("{from} {unit}")
     }
 }
 
@@ -122,6 +146,14 @@ pub struct Noun {
 pub const REPORTS: Noun = Noun {
     en: ["report", "reports"],
     es: ["reporte", "reportes"],
+};
+pub const REQUESTS: Noun = Noun {
+    en: ["request", "requests"],
+    es: ["solicitud", "solicitudes"],
+};
+pub const COMPANIES: Noun = Noun {
+    en: ["company", "companies"],
+    es: ["empresa", "empresas"],
 };
 pub const FILES: Noun = Noun {
     en: ["file", "files"],
@@ -197,7 +229,7 @@ texts! {
     to_dark: "Dark theme", "Tema oscuro";
     other_language: "Español", "English";
     // Places and connection.
-    here: "This computer", "Esta computadora";
+    here: "This computer", "Este equipo";
     practice: "Practice", "Práctica";
     practice_help: "Invented data on that computer, with its own folder. Nothing goes to the internet.", "Datos inventados en esa computadora, con su propia carpeta. Nada sale a internet.";
     data_in: "Data in", "Datos en";
@@ -228,11 +260,8 @@ texts! {
     map_help: "Click a quarter to see its data. Drag, or hold Ctrl, to select several.", "Haz clic en un trimestre para ver sus datos. Arrastra, o mantén Ctrl, para elegir varios.";
     // A report.
     report: "Report", "Reporte";
-    quarter: "Quarter", "Trimestre";
     period_end: "Period end", "Fin del periodo";
     sent: "Sent", "Enviado";
-    form: "Form", "Formulario";
-    file_size: "Size", "Tamaño";
     checksum: "Checksum", "Suma de verificación";
     official: "Official page", "Página oficial";
     save_copy: "Save a copy", "Guardar una copia";
@@ -286,7 +315,6 @@ texts! {
     resting: "Resting", "Descansando";
     in_review: "Waiting for your review", "Espera tu revisión";
     finished: "Finished", "Terminada";
-    stopped: "Stopped", "Detenida";
     by_person: "Stopped by you", "Detenida por ti";
     refused: "The server refused", "El servidor rechazó";
     unexpected: "Unexpected answer", "Respuesta inesperada";
@@ -309,7 +337,7 @@ texts! {
     each: "Each", "Cada";
     each_report: "Each report", "Cada reporte";
     before_request: "Before each request", "Antes de cada solicitud";
-    rest_after: "Rest", "Descanso";
+    rest_every: "Rest every", "Descanso cada";
     stops_if: "Stops if", "Se detiene si";
     stop_refused: "The server refuses, or asks for a captcha", "El servidor rechaza, o pide un captcha";
     stop_unexpected: "The answer is not the expected one", "La respuesta no es la esperada";
@@ -317,11 +345,10 @@ texts! {
     stop_disk: "The disk is almost full", "El disco está casi lleno";
     stop_help: "It never tries again by itself. Everything saved stays, and you get a notification.", "Nunca lo intenta de nuevo sola. Todo lo guardado se queda, y recibes una notificación.";
     workload: "Expected time", "Tiempo esperado";
-    use_available: "All available", "Todos los disponibles";
     reports: "Reports", "Reportes";
+    reports_available: "Available reports", "Reportes disponibles";
     usual: "Usual", "Usual";
     range: "Range", "Rango";
-    first_minutes: "First requests", "Primeras solicitudes";
     working: "Working", "Funciona";
     planned: "Planned", "Planeado";
     in_grimoire: "In Finance Grimoire", "En Finance Grimoire";
@@ -330,12 +357,11 @@ texts! {
     this_computer_step: "On our computer", "En nuestra computadora";
     // Dashboard.
     coverage: "Quarters", "Trimestres";
-    companies: "Companies", "Empresas";
     next_reports: "Next reports", "Próximos reportes";
     storage: "Storage", "Almacenamiento";
     free: "Free", "Libre";
-    other_data: "Other data", "Otros datos";
     sources: "Sources", "Fuentes";
+    script_name: "Script", "Programa";
     last_request: "Last request", "Última solicitud";
     refusals: "Refusals", "Rechazos";
     never: "Never", "Nunca";
@@ -434,6 +460,7 @@ pub fn texts(cx: &App) -> &'static Texts {
 #[cfg(test)]
 mod tests {
     use jiff::civil::date;
+    use scriptorium_protocol::Seconds;
 
     use super::*;
 
@@ -452,6 +479,18 @@ mod tests {
         for (seconds, text) in cases {
             assert_eq!(Language::En.duration(seconds), text);
         }
+    }
+
+    #[test]
+    fn a_random_wait_has_one_unit() {
+        let wait = |from: u32, to: u32| Wait {
+            from: Seconds::whole(from),
+            to: Seconds::whole(to),
+        };
+        assert_eq!(Language::En.range(wait(30, 60), 1), "30 – 60 s");
+        assert_eq!(Language::En.range(wait(30, 60), 2), "60 – 120 s");
+        assert_eq!(Language::En.range(wait(720, 1080), 1), "12 – 18 min");
+        assert_eq!(Language::En.range(wait(5, 5), 1), "5 s");
     }
 
     #[test]

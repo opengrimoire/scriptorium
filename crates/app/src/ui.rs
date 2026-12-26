@@ -472,3 +472,10 @@ pub fn warning(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(icon(Icon::Warning).mt(u(2.0)))
         .child(div().flex_1().min_w_0().child(text.into()))
 }
+
+/// Opens a page in the browser. An address can come from a source, so only secure pages open.
+pub fn open_page(address: &str, cx: &App) {
+    if address.starts_with("https://") {
+        cx.open_url(address);
+    }
+}

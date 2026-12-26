@@ -18,10 +18,12 @@ use crate::figures::{MISSING, Scale, currency, period, shown};
 use crate::language::{language, size, texts};
 use crate::store::{Link, Store};
 use crate::theme::{theme, u};
-use crate::ui::{Button, ROW, TOOLTIP_DELAY, TextStyles, in_the_middle, tooltip_with_title};
+use crate::ui::{
+    Button, ROW, TOOLTIP_DELAY, TextStyles, in_the_middle, open_page, tooltip_with_title,
+};
 
 /// Width of the list of sections.
-const SECTIONS: f32 = 216.0;
+const SECTIONS: f32 = 256.0;
 /// Smallest width of the names of a table.
 const LABELS: f32 = 300.0;
 /// Width of a period.
@@ -297,11 +299,8 @@ async fn copy_original(
     };
     let detail = |error: CopyError| error.to_string();
     let mut copy = FileCopy::new(&target, &chunk).map_err(detail)?;
-    loop {
-        // A part is one megabyte, so the interface does not stop while it is written.
-        let Some(next) = copy.add(&chunk).map_err(detail)? else {
-            break;
-        };
+    // A part is one megabyte, so the interface does not stop while it is written.
+    while let Some(next) = copy.add(&chunk).map_err(detail)? {
         chunk = part(next, cx).await?;
     }
     cx.background_executor()
@@ -408,7 +407,7 @@ impl ReportView {
                     .children(report.address.clone().map(|address| {
                         Button::new("official", texts.official)
                             .with_icon(Icon::Open)
-                            .on_press(move |_, _, cx| cx.open_url(&address))
+                            .on_press(move |_, _, cx| open_page(&address, cx))
                     }))
                     .child(self.copy_button(cx)),
             )

@@ -313,6 +313,7 @@ impl Columns {
     }
 
     /// Width of all the visible quarters.
+    #[cfg(test)]
     pub fn width(&self) -> f32 {
         if self.visible == 0 {
             0.0

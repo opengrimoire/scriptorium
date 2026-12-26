@@ -1,5 +1,8 @@
 //! The real program: an app asks over pipes, a run lives longer than its connection, and the power goes off.
 
+// The helpers of a test stop it like the test itself does.
+#![allow(clippy::expect_used)]
+
 use std::io::{BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};

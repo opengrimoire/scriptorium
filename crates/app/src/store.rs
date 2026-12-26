@@ -7,7 +7,6 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::channel::oneshot;
 use gpui::{Context, EventEmitter, Task};
-use jiff::Timestamp;
 use scriptorium_protocol::{
     Ask, Catalog, Failure, FailureKind, Line, Question, Reply, Run, RunId, Source,
 };
@@ -30,8 +29,6 @@ pub enum Link {
     Lost {
         /// Why.
         problem: LinkProblem,
-        /// Since when.
-        since: Timestamp,
     },
 }
 
@@ -214,10 +211,7 @@ impl Store {
         self.waiting.clear();
         self.connection = None;
         self.refresh_task = None;
-        self.link = Link::Lost {
-            problem,
-            since: Timestamp::now(),
-        };
+        self.link = Link::Lost { problem };
         let wait = RETRY_SECONDS[self.failures.min(RETRY_SECONDS.len() - 1)];
         self.failures += 1;
         self.link_task = Some(cx.spawn(async move |this, cx| {
