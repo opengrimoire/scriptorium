@@ -1,0 +1,7 @@
+# Invented companies.
+company = [
+  { id = "ALFA", name = "Alfa" },
+  { id = "BETA", name = "Beta" },
+  { id = "GAMA", name = "Gama" },
+  { id = "DELTA", name = "Delta" },
+]

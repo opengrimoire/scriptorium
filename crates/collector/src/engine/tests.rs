@@ -1,0 +1,345 @@
+//! Runs with an invented source, an invented clock and an invented power cut.
+
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use jiff::ToSpan;
+use scriptorium_protocol::{Order, Practice, Run};
+
+use super::*;
+use crate::files::count_parts;
+use crate::plan::{find_source, prepare};
+use crate::practice::{self, PracticeScript, SOURCE};
+use crate::recovery::recover;
+
+/// A clock that only moves when the run waits.
+type Clock = Rc<Cell<Timestamp>>;
+
+struct TestWorld {
+    clock: Clock,
+    /// Lasting changes until the power goes off.
+    power: Option<u32>,
+    /// What a person does while the run waits.
+    person: Box<dyn FnMut()>,
+}
+
+impl World for TestWorld {
+    fn now(&self) -> Timestamp {
+        self.clock.get()
+    }
+
+    fn sleep(&mut self, time: Duration) {
+        self.clock.set(self.clock.get().checked_add(time).unwrap());
+        (self.person)();
+    }
+
+    fn random(&mut self, wait: Wait) -> Result<u32> {
+        Ok(wait.from.as_millis())
+    }
+
+    fn has_power(&mut self) -> bool {
+        match &mut self.power {
+            None => true,
+            Some(0) => false,
+            Some(left) => {
+                *left -= 1;
+                true
+            }
+        }
+    }
+}
+
+/// Remembers when each request went out.
+struct Spy {
+    script: PracticeScript,
+    clock: Clock,
+    sent: Rc<Cell<Vec<Timestamp>>>,
+}
+
+impl Script for Spy {
+    fn address(&self, step: StepKind, group: &Group, job: Option<&Job>) -> Result<String> {
+        self.script.address(step, group, job)
+    }
+
+    fn ask(&mut self, step: StepKind, group: &Group, job: Option<&Job>) -> Reaction {
+        let mut sent = self.sent.take();
+        sent.push(self.clock.get());
+        self.sent.set(sent);
+        self.script.ask(step, group, job)
+    }
+}
+
+struct Setup {
+    _folder: tempfile::TempDir,
+    folders: Folders,
+    settings: Settings,
+    clock: Clock,
+    sent: Rc<Cell<Vec<Timestamp>>>,
+}
+
+impl Setup {
+    fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let folders = Folders::new(folder.path(), folder.path(), true);
+        practice::seed(&mut Records::open(&folders.records()).unwrap()).unwrap();
+        Self {
+            _folder: folder,
+            folders,
+            settings: Settings {
+                keep_free_megabytes: 0,
+                ..Settings::default()
+            },
+            clock: Rc::new(Cell::new("2026-12-25T12:00:00Z".parse().unwrap())),
+            sent: Rc::default(),
+        }
+    }
+
+    fn records(&self) -> Records {
+        Records::open(&self.folders.records()).unwrap()
+    }
+
+    fn order(&self, quarters: &[&str], practice: Practice) -> Order {
+        Order {
+            source: SOURCE.to_owned(),
+            targets: ["ALFA", "BETA"]
+                .into_iter()
+                .flat_map(|company| {
+                    quarters.iter().map(move |quarter| Target {
+                        company: company.to_owned(),
+                        quarter: quarter.parse().unwrap(),
+                    })
+                })
+                .collect(),
+            wait: find_source(true, SOURCE).unwrap().pipeline.wait,
+            review: false,
+            continues: None,
+            practice: Some(practice),
+        }
+    }
+
+    fn run(&self, order: Order, power: Option<u32>, person: Box<dyn FnMut()>) -> Run {
+        let mut records = self.records();
+        let now = self.clock.get();
+        let prepared = prepare(&self.folders, &self.settings, &records, order, now).unwrap();
+        assert_eq!(prepared.plan.blocked, None);
+        let run = records.start_run(&prepared.plan, now).unwrap();
+        let practice = prepared.plan.order.practice.unwrap();
+        Engine {
+            world: &mut TestWorld {
+                clock: self.clock.clone(),
+                power,
+                person,
+            },
+            script: &mut Spy {
+                script: PracticeScript::new(practice, prepared.plan.work.reports).without_delay(),
+                clock: self.clock.clone(),
+                sent: self.sent.clone(),
+            },
+            records: &mut records,
+            folders: &self.folders,
+            settings: &self.settings,
+            prepared: &prepared,
+            run,
+        }
+        .work()
+        .unwrap();
+        records.run(run).unwrap()
+    }
+
+    /// Tells something to the newest run each time that it is in review.
+    fn person(&self, commands: &'static [Command]) -> Box<dyn FnMut()> {
+        let mut records = self.records();
+        let mut commands = commands.iter();
+        Box::new(move || {
+            let run = records.runs().unwrap().remove(0);
+            if run.state == RunState::Review
+                && let Some(command) = commands.next()
+            {
+                records.tell(run.id, *command, run.started).unwrap();
+            }
+        })
+    }
+}
+
+const ALWAYS: Option<u32> = None;
+const THREADS: usize = 4;
+
+fn nobody() -> Box<dyn FnMut()> {
+    Box::new(|| ())
+}
+
+#[test]
+fn a_run_takes_the_time_that_its_plan_says() {
+    let setup = Setup::new();
+    let start = setup.clock.get();
+    let order = setup.order(
+        &[
+            "2023-Q1", "2023-Q2", "2024-Q1", "2024-Q2", "2025-Q1", "2025-Q2",
+        ],
+        Practice::Good,
+    );
+    let pipeline = find_source(true, SOURCE).unwrap().pipeline;
+    let run = setup.run(order, ALWAYS, nobody());
+    assert_eq!(run.state, RunState::Finished);
+    assert_eq!((run.plan.work.groups, run.plan.work.reports), (6, 12));
+    let estimate = pipeline.estimate(run.plan.work, run.plan.order.wait, 0);
+    assert_eq!(run.requests, estimate.requests);
+    assert_eq!(run.saved, 12);
+    assert!(estimate.rests > 0);
+    let sent = setup.sent.take();
+    assert_eq!(sent.len(), 30);
+    // Nothing went out before the first request, so it does not wait.
+    let first_wait = 2.0;
+    let took = setup.clock.get().duration_since(start).as_secs_f64();
+    assert!((took - (estimate.shortest - first_wait)).abs() < 1e-6);
+    for pair in sent.windows(2) {
+        assert!(pair[1].duration_since(pair[0]).as_secs() >= 1);
+    }
+}
+
+#[test]
+fn a_problem_stops_the_run_and_what_is_saved_stays() {
+    for (practice, reason) in [
+        (Practice::Refusal, StopReason::Refused),
+        (Practice::Unexpected, StopReason::Unexpected),
+    ] {
+        let setup = Setup::new();
+        let run = setup.run(
+            setup.order(&["2025-Q1", "2025-Q2"], practice),
+            ALWAYS,
+            nobody(),
+        );
+        assert_eq!(run.state, RunState::Stopped { reason });
+        assert_eq!((run.saved, run.requests), (1, 4), "no request after it");
+        let records = setup.records();
+        let refusals = usize::from(reason == StopReason::Refused);
+        assert_eq!(records.refusals(SOURCE).unwrap().len(), refusals);
+        assert_eq!(records.originals(SOURCE).unwrap().len(), 1);
+        let last = records.log(run.id, 0).unwrap().pop().unwrap();
+        assert!(matches!(
+            last.event,
+            Event::Stopped {
+                detail: Some(_),
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn a_run_with_reviews_waits_for_a_person() {
+    let setup = Setup::new();
+    let mut order = setup.order(&["2025-Q1", "2025-Q2"], Practice::Good);
+    order.review = true;
+    let person = setup.person(&[Command::Accept, Command::Stop]);
+    let run = setup.run(order.clone(), ALWAYS, person);
+    let reason = StopReason::Person;
+    assert_eq!(run.state, RunState::Stopped { reason });
+    assert_eq!(run.saved, 2);
+    order.continues = Some(run.id);
+    let person = setup.person(&[Command::Accept]);
+    let run = setup.run(order, ALWAYS, person);
+    assert_eq!(run.state, RunState::Finished);
+    assert_eq!((run.saved, run.plan.already_here), (2, 2));
+}
+
+#[test]
+fn a_power_cut_at_any_moment_loses_nothing() {
+    // The moments do not depend on each other, so several threads share them.
+    let moments: u32 = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..THREADS)
+            .map(|first| {
+                scope.spawn(move || {
+                    (first..)
+                        .step_by(THREADS)
+                        .map(|cut| u32::try_from(cut).unwrap())
+                        .take_while(|cut| cut_power(*cut))
+                        .count()
+                })
+            })
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| u32::try_from(thread.join().unwrap()).unwrap())
+            .sum()
+    });
+    assert!(moments > 40, "only {moments} moments");
+}
+
+/// Cuts the power after a number of lasting changes. Returns false if the run ended before.
+fn cut_power(cuts: u32) -> bool {
+    let setup = Setup::new();
+    let order = setup.order(&["2025-Q1", "2025-Q2"], Practice::Good);
+    let run = setup.run(order.clone(), Some(cuts), nobody());
+    if run.state == RunState::Finished {
+        return false;
+    }
+    let mut records = setup.records();
+    assert_eq!(
+        recover(&setup.folders, &mut records, setup.clock.get()).unwrap(),
+        1
+    );
+    assert_eq!(
+        recover(&setup.folders, &mut records, setup.clock.get()).unwrap(),
+        0
+    );
+    let run = records.run(run.id).unwrap();
+    let reason = StopReason::Interrupted;
+    assert_eq!(run.state, RunState::Stopped { reason });
+    let sent = setup.sent.take();
+    assert!(
+        run.requests as usize >= sent.len(),
+        "the log knows each request"
+    );
+    assert!(run.requests as usize <= sent.len() + 1);
+    setup.sent.set(sent);
+
+    let next = Order {
+        continues: Some(run.id),
+        ..order
+    };
+    // After the last file, only the end of the run was lost.
+    let saved = if run.saved == 4 {
+        0
+    } else {
+        let next = setup.run(next, ALWAYS, nobody());
+        assert_eq!(next.state, RunState::Finished, "cut {cuts}");
+        next.saved
+    };
+    assert_eq!(run.saved + saved, 4, "no report twice, and none lost");
+    let originals = records.originals(SOURCE).unwrap();
+    let reports: BTreeSet<_> = originals.iter().map(|original| &original.report).collect();
+    assert_eq!(reports.len(), 4);
+    for original in &originals {
+        let path = full_path(&setup.folders, &original.path);
+        assert_eq!(
+            crate::files::sha256_of(&path).unwrap(),
+            (original.checksum.clone(), original.bytes)
+        );
+    }
+    assert!(count_parts(&setup.folders.originals()).unwrap() <= 1);
+    for pair in setup.sent.take().windows(2) {
+        let apart = pair[1].duration_since(pair[0]).as_secs();
+        assert!(apart >= 1, "the wait also counts after a power cut");
+    }
+    true
+}
+
+#[test]
+fn a_run_that_works_is_not_interrupted() {
+    let setup = Setup::new();
+    let mut records = setup.records();
+    let order = setup.order(&["2025-Q1"], Practice::Good);
+    let now = setup.clock.get();
+    let plan = prepare(&setup.folders, &setup.settings, &records, order, now)
+        .unwrap()
+        .plan;
+    records.start_run(&plan, now).unwrap();
+    let lock = crate::recovery::lock(&setup.folders, SOURCE).unwrap();
+    assert!(lock.is_some());
+    let later = now.checked_add(1.hour()).unwrap();
+    assert_eq!(recover(&setup.folders, &mut records, later).unwrap(), 0);
+    drop(lock);
+    assert_eq!(recover(&setup.folders, &mut records, later).unwrap(), 1);
+}

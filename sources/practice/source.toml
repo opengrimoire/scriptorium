@@ -1,0 +1,42 @@
+# An invented source on this computer, with short waits. It shows how a run works and never uses the network.
+name = { en = "Practice", es = "Práctica" }
+site = "https://example.invalid/"
+region = "practice"
+script = "working"
+file_ending = "json"
+
+[pipeline]
+group = { en = "company and year", es = "empresa y año" }
+group_by = "company_year"
+wait = { from = 1, to = 3 }
+rest = { every = 20, wait = { from = 8, to = 12 } }
+
+[[pipeline.steps]]
+kind = "search"
+each = "group"
+requests = 1
+wait_times = 2
+name = { en = "Search", es = "Buscar" }
+detail = { en = "Asks for the reports of one company in one year.", es = "Pide los reportes de una empresa en un año." }
+
+[[pipeline.steps]]
+kind = "page"
+each = "report"
+requests = 1
+wait_times = 1
+name = { en = "Page", es = "Página" }
+detail = { en = "Opens the page of the report.", es = "Abre la página del reporte." }
+
+[[pipeline.steps]]
+kind = "file"
+each = "report"
+requests = 1
+wait_times = 1
+name = { en = "File", es = "Archivo" }
+detail = { en = "Downloads the report.", es = "Descarga el reporte." }
+
+[[pipeline.steps]]
+kind = "save"
+each = "report"
+name = { en = "Save", es = "Guardar" }
+detail = { en = "Writes the file unchanged, with its checksum. Only then can the next request go out.", es = "Escribe el archivo sin cambios, con su suma de verificación. Solo entonces puede salir la siguiente solicitud." }

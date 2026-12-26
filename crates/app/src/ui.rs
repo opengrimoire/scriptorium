@@ -1,0 +1,526 @@
+//! The controls that all views share.
+
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, AnyView, App, ClickEvent, Context, Div, ElementId, FocusHandle, FontFeatures,
+    FontWeight, IntoElement, ParentElement, Render, RenderOnce, Role, SharedString, Stateful,
+    StyleRefinement, Toggled, Window, anchored, deferred, div, point, prelude::*, px, svg,
+};
+
+use crate::assets::{FONT, Icon};
+use crate::language::texts;
+use crate::shell::{NextControl, PreviousControl};
+use crate::theme::{theme, u};
+
+/// Time before a tooltip appears.
+pub const TOOLTIP_DELAY: Duration = Duration::from_millis(400);
+/// Height of a control.
+pub const CONTROL: f32 = 32.0;
+/// Height of a row of a table.
+pub const ROW: f32 = 28.0;
+/// Width of the panel at the side of a view.
+pub const PANEL: f32 = 336.0;
+
+/// Digits with the same width, so that the numbers of a column line up.
+pub fn same_width_digits() -> FontFeatures {
+    FontFeatures(std::sync::Arc::new(vec![("tnum".to_owned(), 1)]))
+}
+
+/// Styles for text.
+pub trait TextStyles: Styled + Sized {
+    /// The name of a view.
+    fn title(self) -> Self {
+        self.text_size(u(20.0))
+            .line_height(u(26.0))
+            .font_weight(FontWeight::SEMIBOLD)
+    }
+
+    /// The name of a part.
+    fn section(self) -> Self {
+        self.text_size(u(16.0))
+            .line_height(u(22.0))
+            .font_weight(FontWeight::SEMIBOLD)
+    }
+
+    /// Usual text.
+    fn body(self) -> Self {
+        self.text_size(u(14.0)).line_height(u(20.0))
+    }
+
+    /// Small text.
+    fn note(self) -> Self {
+        self.text_size(u(12.5)).line_height(u(16.0))
+    }
+
+    /// Text for columns of numbers.
+    fn numbers(self) -> Self {
+        self.font_features(same_width_digits())
+    }
+}
+
+impl<T: Styled> TextStyles for T {}
+
+/// An icon with the color of the text around it.
+#[derive(IntoElement)]
+pub struct IconView {
+    icon: Icon,
+    style: StyleRefinement,
+}
+
+/// An icon of 16 pixels.
+pub fn icon(icon: Icon) -> IconView {
+    IconView {
+        icon,
+        style: StyleRefinement::default(),
+    }
+    .size(u(16.0))
+    .flex_none()
+}
+
+impl Styled for IconView {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for IconView {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        // GPUI draws an icon only with a color of its own.
+        let color = self.style.text.color.unwrap_or(window.text_style().color);
+        let mut drawing = svg().path(self.icon.path());
+        *drawing.style() = self.style;
+        drawing.text_color(color)
+    }
+}
+
+/// How a button looks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// The main action of a view.
+    Main,
+    /// Another action.
+    Quiet,
+    /// An action on the frame of the window.
+    Frame,
+}
+
+/// What a control does when it is pressed.
+type Press = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// A button with an icon, a text, or both.
+#[derive(IntoElement)]
+pub struct Button {
+    id: ElementId,
+    label: SharedString,
+    icon: Option<Icon>,
+    only_icon: bool,
+    look: Look,
+    selected: Option<bool>,
+    disabled: bool,
+    press: Option<Press>,
+}
+
+impl Button {
+    /// A button with a text.
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            icon: None,
+            only_icon: false,
+            look: Look::Quiet,
+            selected: None,
+            disabled: false,
+            press: None,
+        }
+    }
+
+    /// A button with only an icon. The text is its tooltip.
+    pub fn icon(id: impl Into<ElementId>, icon: Icon, label: impl Into<SharedString>) -> Self {
+        Self {
+            icon: Some(icon),
+            only_icon: true,
+            ..Self::new(id, label)
+        }
+    }
+
+    /// Adds an icon before the text.
+    pub fn with_icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Changes how it looks.
+    pub fn look(mut self, look: Look) -> Self {
+        self.look = look;
+        self
+    }
+
+    /// Makes it one of several choices.
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = Some(selected);
+        self
+    }
+
+    /// Makes it impossible to press.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// What it does.
+    pub fn on_press(
+        mut self,
+        press: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.press = Some(Box::new(press));
+        self
+    }
+}
+
+impl RenderOnce for Button {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colors = theme(cx);
+        let selected = self.selected == Some(true);
+        let hover = match self.look {
+            Look::Frame => colors.frame_hover,
+            Look::Quiet => colors.hover,
+            Look::Main => colors.accent.opacity(0.88),
+        };
+        let label = self.label.clone();
+        div()
+            .id(self.id)
+            .role(Role::Button)
+            .aria_label(self.label.clone())
+            .when_some(self.selected, |button, selected| {
+                button.aria_toggled(if selected {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+            })
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap(u(8.0))
+            .h(u(CONTROL))
+            .rounded(u(6.0))
+            .body()
+            .whitespace_nowrap()
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .map(|button| {
+                if self.only_icon {
+                    button.w(u(CONTROL))
+                } else {
+                    button.px(u(12.0))
+                }
+            })
+            .map(|button| match self.look {
+                Look::Main => button.bg(colors.accent).text_color(colors.on_accent),
+                Look::Quiet if !self.only_icon && self.selected.is_none() => button
+                    .border_color(colors.rule_strong)
+                    .text_color(colors.text),
+                Look::Quiet | Look::Frame => {
+                    button.text_color(if selected { colors.text } else { colors.text_2 })
+                }
+            })
+            .when(selected, |button| button.bg(hover))
+            .when(self.disabled, |button| {
+                button.opacity(0.45).cursor_not_allowed()
+            })
+            .when(!self.disabled, |button| {
+                button
+                    .tab_index(0)
+                    .focus_visible(move |style| style.border_color(colors.select))
+                    .hover(move |style| style.bg(hover))
+                    .when_some(self.press, |button, press| {
+                        button.on_click(move |event, window, cx| {
+                            cx.stop_propagation();
+                            press(event, window, cx);
+                        })
+                    })
+            })
+            .children(self.icon.map(icon))
+            .when(!self.only_icon, |button| button.child(self.label))
+            .when(self.only_icon, |button| {
+                button
+                    .tooltip(move |_, cx| tooltip(label.clone(), cx))
+                    .tooltip_show_delay(TOOLTIP_DELAY)
+            })
+    }
+}
+
+/// The text of a tooltip.
+pub struct Tooltip {
+    lines: Vec<(SharedString, bool)>,
+}
+
+impl Render for Tooltip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        tooltip_box(
+            self.lines
+                .iter()
+                .map(|(line, strong)| (line.clone(), *strong)),
+            cx,
+        )
+    }
+}
+
+/// The box of a tooltip. The strong lines are the data, and the others explain it.
+pub fn tooltip_box(lines: impl IntoIterator<Item = (SharedString, bool)>, cx: &App) -> Div {
+    let colors = theme(cx);
+    div()
+        .m(u(4.0))
+        .px(u(10.0))
+        .py(u(6.0))
+        .max_w(u(320.0))
+        .flex()
+        .flex_col()
+        .rounded(u(6.0))
+        .border_1()
+        .border_color(colors.rule)
+        .bg(colors.raised)
+        .shadow_md()
+        // A tooltip is outside of the view that sets the font.
+        .font_family(FONT)
+        .note()
+        .children(lines.into_iter().map(|(line, strong)| {
+            div()
+                .text_color(if strong { colors.text } else { colors.text_2 })
+                .when(strong, |line| line.font_weight(FontWeight::SEMIBOLD))
+                .child(line)
+        }))
+}
+
+/// A tooltip with one text.
+pub fn tooltip(text: impl Into<SharedString>, cx: &mut App) -> AnyView {
+    let line = (text.into(), false);
+    cx.new(|_| Tooltip { lines: vec![line] }).into()
+}
+
+/// A tooltip with a strong first line.
+pub fn tooltip_with_title(
+    title: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    cx: &mut App,
+) -> AnyView {
+    let lines = vec![(title.into(), true), (text.into(), false)];
+    cx.new(|_| Tooltip { lines }).into()
+}
+
+/// A `?` that explains something in its tooltip.
+pub fn help(id: impl Into<ElementId>, text: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+    let colors = theme(cx);
+    let text = text.into();
+    let shown = text.clone();
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(texts(cx).help)
+        .aria_description(text)
+        .flex_none()
+        .p(u(2.0))
+        .rounded(u(6.0))
+        .text_color(colors.text_3)
+        .hover(move |style| style.text_color(colors.text))
+        .child(icon(Icon::Help).size(u(14.0)))
+        .tooltip(move |_, cx| tooltip(shown.clone(), cx))
+        .tooltip_show_delay(Duration::from_millis(100))
+}
+
+/// A choice of yes or no.
+pub fn checkbox(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    press: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let colors = theme(cx);
+    let label = label.into();
+    div()
+        .id(id)
+        .role(Role::CheckBox)
+        .aria_label(label.clone())
+        .aria_toggled(if checked {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .tab_index(0)
+        .flex()
+        .items_center()
+        .gap(u(8.0))
+        .py(u(4.0))
+        .rounded(u(6.0))
+        .body()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(move |style| style.border_color(colors.select))
+        .on_click(press)
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(u(18.0))
+                .rounded(u(4.0))
+                .border_1()
+                .map(|mark| {
+                    if checked {
+                        mark.border_color(colors.accent)
+                            .bg(colors.accent)
+                            .text_color(colors.on_accent)
+                            .child(icon(Icon::Check).size(u(14.0)))
+                    } else {
+                        mark.border_color(colors.rule_strong)
+                    }
+                }),
+        )
+        .child(label)
+}
+
+/// A name and its value, on one line.
+pub fn fact(name: impl Into<SharedString>, value: impl IntoElement, cx: &App) -> Div {
+    let colors = theme(cx);
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(u(12.0))
+        .min_h(u(ROW))
+        .body()
+        .child(
+            div()
+                .flex_none()
+                .text_color(colors.text_2)
+                .child(name.into()),
+        )
+        .child(div().min_w_0().numbers().child(value))
+}
+
+/// Something in the middle of an empty view, such as a problem and its action.
+pub fn in_the_middle(children: impl IntoIterator<Item = AnyElement>) -> Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(u(12.0))
+        .p(u(24.0))
+        .body()
+        .children(children)
+}
+
+/// Moves the focus to the next control inside an element, and starts again after the last one.
+fn focus_next_inside(area: &FocusHandle, window: &mut Window, cx: &mut App) {
+    if area.contains_focused(window, cx) {
+        window.focus_next(cx);
+    }
+    if !area.contains_focused(window, cx) {
+        window.focus(area, cx);
+        window.focus_next(cx);
+    }
+}
+
+/// Moves the focus to the control before inside an element, and starts again from the last one.
+fn focus_previous_inside(area: &FocusHandle, window: &mut Window, cx: &mut App) {
+    let before = window.focused(cx);
+    if before.as_ref() != Some(area) && area.contains_focused(window, cx) {
+        window.focus_prev(cx);
+        if area.contains_focused(window, cx) && !area.is_focused(window) {
+            return;
+        }
+    }
+    // The last control is the one from which the next one is outside.
+    window.focus(area, cx);
+    let mut last = area.clone();
+    loop {
+        window.focus_next(cx);
+        match window.focused(cx) {
+            Some(next) if next != last && next != *area && area.contains(&next, window) => {
+                last = next;
+            }
+            _ => break,
+        }
+    }
+    window.focus(&last, cx);
+}
+
+/// A dialog over the whole window. A press outside of it closes it.
+pub fn dialog(
+    label: &'static str,
+    focus: &FocusHandle,
+    content: impl IntoElement,
+    close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let colors = theme(cx);
+    let size = window.viewport_size();
+    let (next, previous) = (focus.clone(), focus.clone());
+    deferred(
+        anchored().position(point(px(0.0), px(0.0))).child(
+            div()
+                .id("scrim")
+                .occlude()
+                .w(size.width)
+                .h(size.height)
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(colors.scrim)
+                .on_click(close)
+                .child(
+                    div()
+                        .id("dialog")
+                        .role(Role::Dialog)
+                        .aria_label(label)
+                        .track_focus(focus)
+                        .tab_group()
+                        .on_action(move |_: &NextControl, window, cx| {
+                            focus_next_inside(&next, window, cx);
+                        })
+                        .on_action(move |_: &PreviousControl, window, cx| {
+                            focus_previous_inside(&previous, window, cx);
+                        })
+                        .w(u(420.0))
+                        .p(u(20.0))
+                        .rounded(u(8.0))
+                        .border_1()
+                        .border_color(colors.rule)
+                        .bg(colors.raised)
+                        .text_color(colors.text)
+                        .shadow_lg()
+                        // A press inside does not close it.
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(content),
+                ),
+        ),
+    )
+    .with_priority(2)
+    .into_any_element()
+}
+
+/// A problem in a sentence.
+pub fn warning(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .flex()
+        .gap(u(8.0))
+        .body()
+        .text_color(theme(cx).caution)
+        .child(icon(Icon::Warning).mt(u(2.0)))
+        .child(div().flex_1().min_w_0().child(text.into()))
+}
+
+/// Opens a page in the browser. An address can come from a source, so only secure pages open.
+pub fn open_page(address: &str, cx: &App) {
+    if address.starts_with("https://") {
+        cx.open_url(address);
+    }
+}

@@ -1,0 +1,67 @@
+# The reports of companies of the United States, in EDGAR, the public system of the SEC. The pipeline of Finance
+# Grimoire runs these steps.
+name = { en = "SEC", es = "SEC" }
+site = "https://www.sec.gov/search-filings"
+region = "us"
+script = "elsewhere"
+
+[pipeline]
+group = { en = "company", es = "empresa" }
+group_by = "company"
+wait = { from = 0.125, to = 0.125 }
+
+[[pipeline.steps]]
+kind = "search"
+each = "group"
+requests = 1
+wait_times = 1
+name = { en = "List", es = "Lista" }
+detail = { en = "Asks for the list of all reports of one company.", es = "Pide la lista de todos los reportes de una empresa." }
+
+[[pipeline.steps]]
+kind = "page"
+each = "report"
+requests = 1
+wait_times = 1
+name = { en = "Index", es = "Índice" }
+detail = { en = "Asks which files the report has.", es = "Pregunta qué archivos tiene el reporte." }
+
+[[pipeline.steps]]
+kind = "file"
+each = "report"
+requests = 7
+wait_times = 1
+name = { en = "Files", es = "Archivos" }
+detail = { en = "Downloads the document and its XBRL files. A report can need several requests.", es = "Descarga el documento y sus archivos XBRL. Un reporte puede necesitar varias solicitudes." }
+
+[[pipeline.steps]]
+kind = "save"
+each = "report"
+name = { en = "Save", es = "Guardar" }
+detail = { en = "Writes the files unchanged, with their checksums.", es = "Escribe los archivos sin cambios, con sus sumas de verificación." }
+
+[[pipeline.steps]]
+kind = "read"
+each = "report"
+name = { en = "Read", es = "Leer" }
+detail = { en = "Reads each number, its unit, its period and its place in the document.", es = "Lee cada número, su unidad, su periodo y su lugar en el documento." }
+
+[[pipeline.steps]]
+kind = "check"
+each = "report"
+name = { en = "Check", es = "Revisar" }
+detail = { en = "Compares the numbers with those of the SEC, and each total with its lines.", es = "Compara los números con los de la SEC, y cada total con sus líneas." }
+
+# Data that is not a report of a company. The folders are in the data of Finance Grimoire.
+[[datasets]]
+name = { en = "Prices: fails to deliver", es = "Precios: entregas fallidas" }
+folder = "sec/fails"
+
+[[datasets]]
+name = { en = "Prices: reports of funds", es = "Precios: reportes de fondos" }
+folder = "sec/holdings"
+
+[[datasets]]
+name = { en = "Reference numbers", es = "Números de referencia" }
+folder = "sec"
+file = "companyfacts.json"

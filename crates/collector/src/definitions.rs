@@ -1,0 +1,306 @@
+//! The tracked files that describe each source, and the limits that no file can change.
+
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+use scriptorium_protocol::{Localized, Pipeline, ScriptState, Seconds};
+
+use crate::{Error, Result};
+
+/// The limit of a source, below what we know or believe that its server accepts.
+///
+/// These values are in the code on purpose. A file can make a run slower, never faster.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Limit {
+    /// Shortest wait between two requests.
+    shortest_wait: Seconds,
+    /// Rests that the source needs.
+    rest: Option<LimitRest>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LimitRest {
+    /// Most requests between two rests.
+    every: u32,
+    /// Shortest rest.
+    shortest: Seconds,
+}
+
+/// CNBV does not publish a limit. It refused us after 651 requests at about 3 seconds each.
+const CNBV: Limit = Limit {
+    shortest_wait: Seconds::whole(30),
+    rest: Some(LimitRest {
+        every: 100,
+        shortest: Seconds::whole(720),
+    }),
+};
+
+/// The SEC allows 10 requests per second.
+const SEC: Limit = Limit {
+    shortest_wait: Seconds::millis(100),
+    rest: None,
+};
+
+/// The invented source uses no network. Its short waits only show how a run works.
+const PRACTICE: Limit = Limit {
+    shortest_wait: Seconds::whole(1),
+    rest: None,
+};
+
+/// A source, as its tracked files describe it.
+#[derive(Clone, Debug)]
+pub struct Definition {
+    /// Short name.
+    pub id: &'static str,
+    /// Name for people.
+    pub name: Localized,
+    /// Page of the source for people.
+    pub site: String,
+    /// Region of its companies.
+    pub region: String,
+    /// What the script can do now.
+    pub script: ScriptState,
+    /// The steps, with the limit of the code.
+    pub pipeline: Pipeline,
+    /// Data that is not a report.
+    pub datasets: Vec<DatasetFile>,
+    /// Ending of the names of its original files, if this program runs the script.
+    pub file_ending: Option<String>,
+    /// The companies, if the file of the source lists them.
+    pub companies: Vec<CompanyFile>,
+}
+
+/// Data that is not a report, in the folder of another program.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatasetFile {
+    /// Name for people.
+    pub name: Localized,
+    /// Folder of the files.
+    pub folder: String,
+    /// Name of the file in each folder below it. Without it, all the files of the folder count.
+    pub file: Option<String>,
+}
+
+/// A company of a tracked file.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompanyFile {
+    /// Identifier at the source.
+    pub id: String,
+    /// Common name.
+    pub name: String,
+}
+
+/// A region of the map.
+#[derive(Clone, Debug)]
+pub struct RegionName {
+    /// Short name.
+    pub id: String,
+    /// Name for people.
+    pub name: Localized,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceFile {
+    name: Localized,
+    site: String,
+    region: String,
+    script: ScriptState,
+    file_ending: Option<String>,
+    pipeline: Pipeline,
+    #[serde(default)]
+    datasets: Vec<DatasetFile>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompaniesFile {
+    company: Vec<CompanyFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegionsFile {
+    region: Vec<RegionEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegionEntry {
+    id: String,
+    en: String,
+    es: String,
+}
+
+/// Returns the sources of a mode.
+///
+/// # Errors
+///
+/// Fails if a tracked file has a wrong form, or is faster than the limit of its source.
+pub fn sources(practice: bool) -> Result<Vec<Definition>> {
+    if practice {
+        return Ok(vec![definition(
+            "practice",
+            include_str!("../../../sources/practice/source.toml"),
+            Some(include_str!("../../../sources/practice/companies.toml")),
+            PRACTICE,
+        )?]);
+    }
+    Ok(vec![
+        definition(
+            "sec",
+            include_str!("../../../sources/sec/source.toml"),
+            None,
+            SEC,
+        )?,
+        definition(
+            "cnbv",
+            include_str!("../../../sources/cnbv/source.toml"),
+            Some(include_str!("../../../sources/cnbv/companies.toml")),
+            CNBV,
+        )?,
+    ])
+}
+
+/// Returns the names of all regions, in the order of the map.
+///
+/// # Errors
+///
+/// Fails if the tracked file has a wrong form.
+pub fn regions() -> Result<Vec<RegionName>> {
+    let file: RegionsFile = parse(
+        "regions.toml",
+        include_str!("../../../sources/regions.toml"),
+    )?;
+    Ok(file
+        .region
+        .into_iter()
+        .map(|entry| RegionName {
+            id: entry.id,
+            name: Localized {
+                en: entry.en,
+                es: entry.es,
+            },
+        })
+        .collect())
+}
+
+fn definition(
+    id: &'static str,
+    source: &str,
+    companies: Option<&str>,
+    limit: Limit,
+) -> Result<Definition> {
+    let file: SourceFile = parse(id, source)?;
+    let companies: CompaniesFile = companies
+        .map(|text| parse(id, text))
+        .transpose()?
+        .unwrap_or_default();
+    let pipeline = within(limit, file.pipeline).map_err(Error::form(id))?;
+    Ok(Definition {
+        id,
+        name: file.name,
+        site: file.site,
+        region: file.region,
+        script: file.script,
+        pipeline,
+        file_ending: file.file_ending,
+        datasets: file.datasets,
+        companies: companies.company,
+    })
+}
+
+/// Puts the limit in a pipeline, and refuses one that is faster.
+fn within(limit: Limit, mut pipeline: Pipeline) -> std::result::Result<Pipeline, &'static str> {
+    if pipeline.wait.from < limit.shortest_wait || pipeline.wait.to < pipeline.wait.from {
+        return Err("the wait is shorter than the limit in the code");
+    }
+    if let Some(limit) = limit.rest {
+        let enough = pipeline.rest.is_some_and(|rest| {
+            (1..=limit.every).contains(&rest.every) && rest.wait.from >= limit.shortest
+        });
+        if !enough {
+            return Err("the rests are shorter than the limit in the code");
+        }
+    }
+    if pipeline
+        .rest
+        .is_some_and(|rest| rest.every == 0 || rest.wait.to < rest.wait.from)
+    {
+        return Err("the rests have no sense");
+    }
+    if pipeline
+        .steps
+        .iter()
+        .any(|step| step.kind.is_request() != (step.requests > 0 && step.wait_times > 0))
+    {
+        return Err("a request needs a wait, and another step has none");
+    }
+    pipeline.shortest_wait = limit.shortest_wait;
+    Ok(pipeline)
+}
+
+fn parse<T: DeserializeOwned>(what: &str, text: &str) -> Result<T> {
+    toml::from_str(text).map_err(Error::form(what))
+}
+
+#[cfg(test)]
+mod tests {
+    use scriptorium_protocol::{Wait, Work};
+
+    use super::*;
+
+    fn find(id: &str) -> Definition {
+        let mut all = sources(false).unwrap();
+        all.extend(sources(true).unwrap());
+        all.into_iter().find(|source| source.id == id).unwrap()
+    }
+
+    #[test]
+    fn all_tracked_files_respect_the_limits() {
+        let regions = regions().unwrap();
+        for id in ["sec", "cnbv", "practice"] {
+            let source = find(id);
+            assert!(regions.iter().any(|region| region.id == source.region));
+            assert!(source.pipeline.wait.from >= source.pipeline.shortest_wait);
+            if source.script != ScriptState::Elsewhere {
+                assert!(source.file_ending.is_some());
+                assert!(source.pipeline.requests().all(|step| step.requests == 1));
+            }
+        }
+    }
+
+    #[test]
+    fn all_of_mexico_needs_1394_requests_and_about_22_hours() {
+        let pipeline = find("cnbv").pipeline;
+        let work = Work {
+            groups: 110,
+            reports: 428,
+        };
+        let estimate = pipeline.estimate(work, pipeline.wait, 0);
+        assert_eq!(estimate.requests, 1394);
+        assert!((21.0..23.0).contains(&(estimate.usual / 3600.0)));
+    }
+
+    #[test]
+    fn a_file_cannot_be_faster_than_the_limit() {
+        let good = find("cnbv").pipeline;
+        assert!(within(CNBV, good.clone()).is_ok());
+        let mut fast = good.clone();
+        fast.wait = Wait {
+            from: Seconds::whole(29),
+            to: Seconds::whole(60),
+        };
+        assert!(within(CNBV, fast).is_err());
+        let mut restless = good.clone();
+        restless.rest = None;
+        assert!(within(CNBV, restless).is_err());
+        let mut long = good;
+        if let Some(rest) = &mut long.rest {
+            rest.every = 101;
+        }
+        assert!(within(CNBV, long).is_err());
+    }
+}

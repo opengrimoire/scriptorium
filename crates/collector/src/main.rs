@@ -1,0 +1,54 @@
+//! The command of the collector.
+
+use std::io::{stdin, stdout};
+use std::process::ExitCode;
+
+use jiff::Timestamp;
+use scriptorium_collector::folders::Folders;
+use scriptorium_collector::records::Records;
+use scriptorium_collector::{Error, Result, import, serve, work};
+
+const HELP: &str = "\
+Use: scriptorium-collector <command>
+
+  serve [--practice]                      Answer the app over standard input and output.
+  work [--practice]                       Follow the plan in standard input. Only `serve` uses it.
+  import-cnbv <list.tsv> <first quarter>  Add the reports that an earlier search found.
+  note-refusal <source> <time> <detail>   Add a refusal that happened before this program existed.
+";
+
+fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    match run(&arguments) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{} {error}", Timestamp::now());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(arguments: &[&str]) -> Result<()> {
+    let records = || Records::open(&Folders::of_person(false)?.records());
+    match arguments {
+        ["serve"] => serve::serve(Folders::of_person(false)?, stdin(), stdout()),
+        ["serve", "--practice"] => serve::serve(Folders::of_person(true)?, stdin(), stdout()),
+        ["work"] => work::work(&Folders::of_person(false)?, stdin(), stdout()),
+        ["work", "--practice"] => work::work(&Folders::of_person(true)?, stdin(), stdout()),
+        ["import-cnbv", list, from] => {
+            let from = from.parse().map_err(Error::form("the first quarter"))?;
+            let count = import::cnbv(&mut records()?, list.as_ref(), from)?;
+            println!("{count} reports");
+            Ok(())
+        }
+        ["note-refusal", source, time, detail] => {
+            let time = time.parse().map_err(Error::form("the time"))?;
+            import::refusal(&mut records()?, source, time, detail)
+        }
+        _ => {
+            eprint!("{HELP}");
+            Err(Error::NotFound("the command".to_owned()))
+        }
+    }
+}

@@ -1,0 +1,219 @@
+//! Shows the data of Scriptorium and controls its scripts.
+
+// On Windows, no console opens next to the window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod assets;
+mod cells;
+mod client;
+mod copy;
+mod dashboard;
+mod figures;
+mod frame;
+mod grid;
+mod language;
+mod map;
+mod notices;
+mod pipelines;
+mod plan;
+mod report;
+mod runs;
+#[cfg(test)]
+mod samples;
+mod settings;
+mod shell;
+mod store;
+mod theme;
+mod ui;
+
+use std::process::ExitCode;
+
+use gpui::{
+    App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
+    prelude::*, px, size,
+};
+
+use crate::assets::{Assets, load_fonts};
+use crate::settings::{Place, Settings, SettingsFile};
+use crate::shell::{Back, NextControl, PreviousControl, Quit, Shell, apply_language, run_of_tag};
+use crate::store::Store;
+
+/// Identifier of the app for the system.
+const APP_ID: &str = "org.opengrimoire.scriptorium";
+/// Name of the app for the system.
+const APP_NAME: &str = "Scriptorium";
+/// First and smallest size of the window.
+const WINDOW: ((f32, f32), (f32, f32)) = ((1280.0, 800.0), (960.0, 600.0));
+
+/// Keys that close the app.
+const QUIT_KEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-q"
+} else {
+    "ctrl-q"
+};
+
+const USAGE: &str = "Usage: scriptorium [--host <name>] [--here] [--practice]
+
+  --host <name>  Shows the data of another computer over SSH, and remembers it
+  --here         Shows the data of this computer
+  --practice     Shows invented data";
+
+/// What the command line asks for.
+#[derive(Debug, Default, PartialEq)]
+struct Arguments {
+    host: Option<String>,
+    here: bool,
+    practice: bool,
+}
+
+impl Arguments {
+    fn read(mut arguments: impl Iterator<Item = String>) -> Result<Self, String> {
+        let mut read = Self::default();
+        while let Some(argument) = arguments.next() {
+            match argument.as_str() {
+                "--host" => {
+                    read.host = Some(arguments.next().ok_or("--host needs a name")?);
+                }
+                "--here" => read.here = true,
+                "--practice" => read.practice = true,
+                other => return Err(format!("{other} is not known")),
+            }
+        }
+        if read.here && read.host.is_some() {
+            return Err("--here and --host exclude each other".to_owned());
+        }
+        Ok(read)
+    }
+
+    /// Changes the place where the app starts. Without arguments, it is the last one.
+    fn apply(self, settings: &mut Settings) {
+        if self == Self::default() {
+            return;
+        }
+        if let Some(host) = &self.host {
+            settings.add_host(host);
+        }
+        let host = if self.here {
+            None
+        } else {
+            self.host.or_else(|| settings.place.host.take())
+        };
+        settings.place = Place {
+            host,
+            practice: self.practice,
+        };
+    }
+}
+
+fn main() -> ExitCode {
+    let arguments = match Arguments::read(std::env::args().skip(1)) {
+        Ok(arguments) => arguments,
+        Err(problem) => {
+            eprintln!("{problem}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let file = SettingsFile::of_person();
+    let mut settings = file.as_ref().map(SettingsFile::load).unwrap_or_default();
+    arguments.apply(&mut settings);
+    gpui_platform::application()
+        .with_assets(Assets)
+        .run(move |cx| start(settings, file, cx));
+    ExitCode::SUCCESS
+}
+
+fn start(settings: Settings, file: Option<SettingsFile>, cx: &mut App) {
+    cx.set_app_identity(APP_ID, APP_NAME);
+    if let Err(error) = load_fonts(cx) {
+        eprintln!("The font was not loaded: {error}");
+    }
+    apply_language(settings.language, cx);
+    theme::apply(settings.appearance, cx.window_appearance(), cx);
+    cx.bind_keys([
+        KeyBinding::new("escape", Back, None),
+        KeyBinding::new("tab", NextControl, None),
+        KeyBinding::new("shift-tab", PreviousControl, None),
+        KeyBinding::new(QUIT_KEYS, Quit, None),
+    ]);
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_text_scale_factor_change(App::refresh_windows)
+        .detach();
+    let store = cx.new(|cx| Store::new(settings, file, cx));
+    let ((width, height), smallest) = WINDOW;
+    let scale = cx.text_scale_factor();
+    let bounds = Bounds::centered(None, size(px(width * scale), px(height * scale)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(APP_NAME.into()),
+            appears_transparent: true,
+            traffic_light_position: None,
+        }),
+        app_id: Some(APP_ID.to_owned()),
+        window_min_size: Some(size(px(smallest.0), px(smallest.1))),
+        window_decorations: Some(WindowDecorations::Client),
+        ..WindowOptions::default()
+    };
+    let window = cx.open_window(options, |window, cx| {
+        cx.new(|cx| Shell::new(store, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let window = match window.await {
+            Ok(window) => window,
+            Err(error) => {
+                eprintln!("The window did not open: {error}");
+                cx.update(|cx| cx.quit());
+                return;
+            }
+        };
+        cx.update(|cx| {
+            cx.on_system_notification_response(move |response, cx| {
+                let Some(run) = run_of_tag(&response.tag) else {
+                    return;
+                };
+                let shown = window.update(cx, |shell, window, cx| {
+                    window.activate_window();
+                    shell.show_run(run, cx);
+                });
+                if let Err(error) = shown {
+                    eprintln!("The run of a notification was not shown: {error}");
+                }
+            });
+            cx.activate(true);
+        });
+    })
+    .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(arguments: &[&str]) -> Result<Arguments, String> {
+        Arguments::read(arguments.iter().map(|&argument| argument.to_owned()))
+    }
+
+    #[test]
+    fn the_app_remembers_its_place() -> Result<(), String> {
+        let mut settings = Settings::default();
+        read(&["--host", "mini"])?.apply(&mut settings);
+        let place = settings.place.clone();
+        assert_eq!(place.host.as_deref(), Some("mini"));
+        assert!(settings.hosts.contains_key("mini"));
+        read(&[])?.apply(&mut settings);
+        assert_eq!(settings.place, place);
+        read(&["--practice"])?.apply(&mut settings);
+        assert_eq!(settings.place.host.as_deref(), Some("mini"));
+        assert!(settings.place.practice);
+        read(&["--here"])?.apply(&mut settings);
+        assert_eq!(settings.place, Place::default());
+        Ok(())
+    }
+
+    #[test]
+    fn a_wrong_command_line_is_a_problem() {
+        assert!(read(&["--host"]).is_err());
+        assert!(read(&["--here", "--host", "a"]).is_err());
+        assert!(read(&["--other"]).is_err());
+    }
+}

@@ -1,0 +1,14 @@
+# Known advisories that do not stop the check. Each one needs its date and reason. An advisory with a fix that can be
+# installed is never ignored.
+
+[advisories]
+ignore = [
+  # 2026-12-25: `paste` has no maintainer. It only writes code during the build. GPUI and Parquet bring it.
+  "RUSTSEC-2024-0436",
+  # 2026-12-25: `ttf-parser` has no maintainer. GPUI uses it for our own fonts and those of the system.
+  "RUSTSEC-2026-0192",
+  # 2026-12-25: The project of `zvariant`, `zbus_names` and `zvariant_derive` changed its place. GPUI brings the old one.
+  "RUSTSEC-2026-0370",
+  "RUSTSEC-2026-0371",
+  "RUSTSEC-2026-0372",
+]

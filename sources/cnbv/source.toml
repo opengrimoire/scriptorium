@@ -1,0 +1,52 @@
+# The reports of Mexican companies, in STIV, the public system of CNBV.
+#
+# The waits are the usual ones. The shortest wait that is allowed is in the code of the collector.
+name = { en = "CNBV", es = "CNBV" }
+site = "https://stivconsultasexternas.cnbv.gob.mx/ConsultaInformacionEmisoras.aspx"
+region = "mx"
+script = "planned"
+file_ending = "zip"
+
+[pipeline]
+group = { en = "company and year", es = "empresa y año" }
+group_by = "company_year"
+wait = { from = 30, to = 60 }
+rest = { every = 100, wait = { from = 720, to = 1080 } }
+
+[[pipeline.steps]]
+kind = "search"
+each = "group"
+requests = 1
+wait_times = 2
+name = { en = "Search", es = "Buscar" }
+detail = { en = "Asks for the reports of one company in one year. One answer has at most 20.", es = "Pide los reportes de una empresa en un año. Una respuesta tiene como máximo 20." }
+
+[[pipeline.steps]]
+kind = "link"
+each = "report"
+requests = 1
+wait_times = 1
+name = { en = "Link", es = "Enlace" }
+detail = { en = "Asks for the address of one report of that search.", es = "Pide la dirección de un reporte de esa búsqueda." }
+
+[[pipeline.steps]]
+kind = "page"
+each = "report"
+requests = 1
+wait_times = 1
+name = { en = "Page", es = "Página" }
+detail = { en = "Opens the page of the report. It must be a quarterly financial report in XBRL.", es = "Abre la página del reporte. Debe ser información financiera trimestral en XBRL." }
+
+[[pipeline.steps]]
+kind = "file"
+each = "report"
+requests = 1
+wait_times = 1
+name = { en = "File", es = "Archivo" }
+detail = { en = "Downloads the report, a ZIP with one XBRL file.", es = "Descarga el reporte, un ZIP con un archivo XBRL." }
+
+[[pipeline.steps]]
+kind = "save"
+each = "report"
+name = { en = "Save", es = "Guardar" }
+detail = { en = "Writes the file unchanged, with its checksum. Only then can the next request go out.", es = "Escribe el archivo sin cambios, con su suma de verificación. Solo entonces puede salir la siguiente solicitud." }

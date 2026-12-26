@@ -1,0 +1,82 @@
+//! The numbers that a program read from a report.
+
+use jiff::civil::Date;
+use serde::{Deserialize, Serialize};
+
+/// The sections of a report, without their numbers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sections {
+    /// The sections, in the order of the report.
+    pub sections: Vec<Section>,
+}
+
+/// A section of a report, for example its balance sheet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Section {
+    /// Name of the section in the file.
+    pub role: String,
+    /// Title for people, in the language of the report.
+    pub title: String,
+    /// Which main statement it is, if it is one.
+    pub statement: Option<Statement>,
+}
+
+/// The three main statements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Statement {
+    /// Income statement.
+    Income,
+    /// Balance sheet.
+    Balance,
+    /// Cash flow statement.
+    CashFlow,
+}
+
+/// The numbers of one section, as the company reported them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Table {
+    /// Name of the section in the file.
+    pub role: String,
+    /// The columns, with the newest first.
+    pub periods: Vec<Period>,
+    /// The rows, in the order of the report.
+    pub rows: Vec<Row>,
+}
+
+/// A range of days, or one day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Period {
+    /// Last day.
+    pub end: Date,
+    /// First day, or none for the balance of one day.
+    pub start: Option<Date>,
+}
+
+/// One row of a section.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Row {
+    /// Words of the company.
+    pub label: String,
+    /// Name in the taxonomy.
+    pub tag: String,
+    /// Level under other rows.
+    pub depth: u16,
+    /// Tells whether the row has no numbers of its own.
+    pub heading: bool,
+    /// Tells whether the company shows the row as a total.
+    pub total: bool,
+    /// One value for each period. An empty one means that the section does not report it.
+    pub values: Vec<Option<Value>>,
+}
+
+/// A value of a report.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Value {
+    /// The exact number as decimal text, or words.
+    pub text: String,
+    /// Tells whether the text is a number.
+    pub numeric: bool,
+    /// Unit in the file, for example `USD`.
+    pub unit: Option<String>,
+}

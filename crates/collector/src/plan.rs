@@ -1,0 +1,429 @@
+//! Turns an order into the exact work of a run. It never talks to a source.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+
+use jiff::Timestamp;
+use scriptorium_protocol::{
+    Blocked, GroupBy, Order, Pipeline, Plan, ScriptState, Seconds, Target, Work,
+};
+
+use crate::catalog::disk;
+use crate::config::Settings;
+use crate::definitions::{Definition, sources};
+use crate::files::sha256;
+use crate::folders::Folders;
+use crate::records::{Listing, Pace, Records};
+use crate::{Error, Result};
+
+/// The work of a run, in its order.
+#[derive(Clone, Debug)]
+pub struct Prepared {
+    /// What the person sees and confirms.
+    pub plan: Plan,
+    /// The source.
+    pub definition: Definition,
+    /// The groups, with the newest year first.
+    pub groups: Vec<Group>,
+}
+
+/// Reports that one search finds together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    /// The company.
+    pub company: String,
+    /// Year in which the source got the reports, if the source searches by year.
+    pub year: Option<String>,
+    /// The reports, with the newest first.
+    pub jobs: Vec<Job>,
+}
+
+/// One report to get.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Job {
+    /// The company and its quarter.
+    pub target: Target,
+    /// Identifier at the source.
+    pub report: String,
+}
+
+/// Finds a source of a mode.
+///
+/// # Errors
+///
+/// Fails if the source does not exist.
+pub fn find_source(practice: bool, id: &str) -> Result<Definition> {
+    sources(practice)?
+        .into_iter()
+        .find(|source| source.id == id)
+        .ok_or_else(|| Error::NotFound(format!("the source {id}")))
+}
+
+/// Prepares an order.
+///
+/// # Errors
+///
+/// Fails if the order names a report that the source did not list.
+pub fn prepare(
+    folders: &Folders,
+    settings: &Settings,
+    records: &Records,
+    mut order: Order,
+    now: Timestamp,
+) -> Result<Prepared> {
+    let definition = find_source(folders.is_practice(), &order.source)?;
+    order.wait = definition.pipeline.allowed(order.wait);
+    order.practice = folders
+        .is_practice()
+        .then(|| order.practice.unwrap_or_default());
+    order.targets.sort();
+    order.targets.dedup();
+    let listings = first_listings(records, definition.id)?;
+    let here: HashSet<String> = records
+        .originals(definition.id)?
+        .into_iter()
+        .map(|original| original.report)
+        .collect();
+    let mut wanted = Vec::new();
+    for target in &order.targets {
+        let listing = listings.get(target).ok_or_else(|| {
+            Error::NotFound(format!(
+                "a report of {} in {}",
+                target.company, target.quarter
+            ))
+        })?;
+        if !here.contains(&listing.report) {
+            wanted.push((target, listing));
+        }
+    }
+    let already_here = count(order.targets.len() - wanted.len());
+    let groups = group(&definition, &wanted);
+    let work = Work {
+        groups: count(groups.len()),
+        reports: count(wanted.len()),
+    };
+    let blocked = blocked(folders, settings, records, &definition, work)?;
+    let plan = Plan {
+        fingerprint: fingerprint(&order, work, already_here)?,
+        since_rest: since_rest(&definition.pipeline, records.pace(definition.id)?, now),
+        order,
+        work,
+        already_here,
+        blocked,
+    };
+    Ok(Prepared {
+        plan,
+        definition,
+        groups,
+    })
+}
+
+/// Returns the report of each quarter that the map shows.
+fn first_listings(records: &Records, source: &str) -> Result<HashMap<Target, Listing>> {
+    let mut first = HashMap::new();
+    for listing in records.listings(source)? {
+        let target = Target {
+            company: listing.company.clone(),
+            quarter: listing.quarter,
+        };
+        first.entry(target).or_insert(listing);
+    }
+    Ok(first)
+}
+
+fn blocked(
+    folders: &Folders,
+    settings: &Settings,
+    records: &Records,
+    definition: &Definition,
+    work: Work,
+) -> Result<Option<Blocked>> {
+    let busy = records
+        .runs()?
+        .iter()
+        .any(|run| run.plan.order.source == definition.id && !run.state.is_over());
+    Ok(match definition.script {
+        ScriptState::Elsewhere => Some(Blocked::Elsewhere),
+        ScriptState::Planned | ScriptState::Broken | ScriptState::Retired => {
+            Some(Blocked::NoScript)
+        }
+        ScriptState::Working if busy => Some(Blocked::Busy),
+        ScriptState::Working if work.reports == 0 => Some(Blocked::NothingToGet),
+        ScriptState::Working if is_full(folders, settings) => Some(Blocked::DiskFull),
+        ScriptState::Working => None,
+    })
+}
+
+/// Tells whether the disk has less free space than the settings keep.
+#[must_use]
+pub fn is_full(folders: &Folders, settings: &Settings) -> bool {
+    disk(folders.data()).is_some_and(|disk| disk.free < settings.keep_free())
+}
+
+/// Puts the reports that one search finds together. The newest year goes first, because the first tries should give
+/// the most useful reports.
+fn group(definition: &Definition, wanted: &[(&Target, &Listing)]) -> Vec<Group> {
+    let place = |company: &str| {
+        definition
+            .companies
+            .iter()
+            .position(|known| known.id == company)
+    };
+    let mut groups: BTreeMap<_, Vec<(&Target, &Listing)>> = BTreeMap::new();
+    for (target, listing) in wanted {
+        let year = match definition.pipeline.group_by {
+            GroupBy::Company => None,
+            GroupBy::CompanyYear => listing.received.get(..4),
+        };
+        groups
+            .entry((
+                std::cmp::Reverse(year),
+                place(&target.company),
+                &target.company,
+            ))
+            .or_default()
+            .push((target, listing));
+    }
+    groups
+        .into_iter()
+        .map(|((year, _, company), mut reports)| {
+            reports.sort_by_key(|(target, _)| std::cmp::Reverse(target.quarter));
+            Group {
+                company: company.clone(),
+                year: year.0.map(str::to_owned),
+                jobs: reports
+                    .into_iter()
+                    .map(|(target, listing)| Job {
+                        target: target.clone(),
+                        report: listing.report.clone(),
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+fn fingerprint(order: &Order, work: Work, already_here: u32) -> Result<String> {
+    let text = serde_json::to_vec(&(order, work, already_here)).map_err(Error::form("a plan"))?;
+    Ok(sha256(&text))
+}
+
+/// Returns the requests since the last rest. A quiet time as long as a rest counts as one.
+#[must_use]
+pub fn since_rest(pipeline: &Pipeline, pace: Option<Pace>, now: Timestamp) -> u32 {
+    let (Some(pace), Some(rest)) = (pace, pipeline.rest) else {
+        return 0;
+    };
+    let quiet = now.as_millisecond() - pace.last_request.as_millisecond();
+    if quiet >= i64::from(rest.wait.to.as_millis()) {
+        0
+    } else {
+        pace.since_rest
+    }
+}
+
+/// Returns how long to wait before a request. A clock that went back gives the whole wait.
+#[must_use]
+pub fn left_to_wait(pace: Option<Pace>, wait: Seconds, times: u32, now: Timestamp) -> u64 {
+    let wait = u64::from(wait.as_millis()) * u64::from(times);
+    let Some(pace) = pace else {
+        return 0;
+    };
+    match u64::try_from(now.as_millisecond() - pace.last_request.as_millisecond()) {
+        Ok(passed) => wait.saturating_sub(passed),
+        Err(_) => wait,
+    }
+}
+
+/// Returns the path of an original below the folder of the originals.
+///
+/// # Errors
+///
+/// Fails if a name could leave the folder. The source gives the names, so they can have any text.
+pub fn original_path(definition: &Definition, job: &Job) -> Result<String> {
+    let quarter = job.target.quarter.to_string();
+    let ending = definition
+        .file_ending
+        .as_deref()
+        .ok_or_else(|| Error::form(definition.id)("the ending of its files is missing"))?;
+    let parts = [
+        definition.id,
+        &job.target.company,
+        &quarter,
+        &format!("{}.{ending}", job.report),
+    ];
+    for part in parts {
+        let safe = !part.starts_with('.')
+            && !part.is_empty()
+            && part.len() <= 128
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte));
+        if !safe {
+            return Err(Error::form("a name")(format!("{part:?} is not safe")));
+        }
+    }
+    Ok(parts.join("/"))
+}
+
+/// Returns the full path of an original.
+#[must_use]
+pub fn full_path(folders: &Folders, path: &str) -> PathBuf {
+    path.split('/')
+        .fold(folders.originals(), |folder, part| folder.join(part))
+}
+
+fn count(length: usize) -> u32 {
+    u32::try_from(length).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::ToSpan;
+    use scriptorium_protocol::Wait;
+
+    use super::*;
+
+    fn target(company: &str, quarter: &str) -> Target {
+        Target {
+            company: company.to_owned(),
+            quarter: quarter.parse().unwrap(),
+        }
+    }
+
+    fn listing(company: &str, quarter: &str, received: &str, rank: u32) -> Listing {
+        Listing {
+            report: format!("{company}-{quarter}-{rank}"),
+            company: company.to_owned(),
+            quarter: quarter.parse().unwrap(),
+            received: received.to_owned(),
+            title: "Report".to_owned(),
+            address: None,
+            rank,
+        }
+    }
+
+    fn setup() -> (tempfile::TempDir, Folders, Records) {
+        let folder = tempfile::tempdir().unwrap();
+        let folders = Folders::new(folder.path(), folder.path(), false);
+        let mut records = Records::open(&folders.records()).unwrap();
+        records
+            .add_listings(
+                "cnbv",
+                &[
+                    listing("WALMEX", "2024-Q4", "2025-02-13T10:00", 1),
+                    listing("WALMEX", "2024-Q4", "2025-01-13T10:00", 2),
+                    listing("WALMEX", "2025-Q1", "2025-04-24T10:00", 1),
+                    listing("WALMEX", "2024-Q3", "2024-10-24T10:00", 1),
+                    listing("AMX", "2025-Q1", "2025-04-24T10:00", 1),
+                ],
+            )
+            .unwrap();
+        (folder, folders, records)
+    }
+
+    fn order(targets: &[(&str, &str)]) -> Order {
+        Order {
+            source: "cnbv".to_owned(),
+            targets: targets.iter().map(|(a, b)| target(a, b)).collect(),
+            wait: Wait {
+                from: Seconds::whole(1),
+                to: Seconds::whole(2),
+            },
+            review: true,
+            continues: None,
+            practice: Some(scriptorium_protocol::Practice::Good),
+        }
+    }
+
+    #[test]
+    fn a_plan_groups_the_reports_and_respects_the_limit() {
+        let (_folder, folders, records) = setup();
+        let now = Timestamp::now();
+        let settings = Settings::default();
+        let all = order(&[
+            ("WALMEX", "2024-Q3"),
+            ("AMX", "2025-Q1"),
+            ("WALMEX", "2024-Q4"),
+            ("WALMEX", "2025-Q1"),
+            ("WALMEX", "2025-Q1"),
+        ]);
+        let prepared = prepare(&folders, &settings, &records, all, now).unwrap();
+        let shown: Vec<_> = prepared
+            .groups
+            .iter()
+            .map(|group| {
+                let jobs: Vec<_> = group.jobs.iter().map(|job| job.report.as_str()).collect();
+                (group.company.as_str(), group.year.as_deref(), jobs)
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    "WALMEX",
+                    Some("2025"),
+                    vec!["WALMEX-2025-Q1-1", "WALMEX-2024-Q4-1"]
+                ),
+                ("AMX", Some("2025"), vec!["AMX-2025-Q1-1"]),
+                ("WALMEX", Some("2024"), vec!["WALMEX-2024-Q3-1"]),
+            ]
+        );
+        let plan = prepared.plan;
+        assert_eq!((plan.work.groups, plan.work.reports), (3, 4));
+        assert_eq!(plan.order.wait.from, Seconds::whole(30));
+        assert_eq!(plan.order.practice, None, "a real source has no practice");
+        assert_eq!(plan.blocked, Some(Blocked::NoScript));
+        let again = prepare(&folders, &settings, &records, plan.order.clone(), now).unwrap();
+        assert_eq!(again.plan.fingerprint, plan.fingerprint);
+        let unknown = order(&[("WALMEX", "2019-Q1")]);
+        assert!(prepare(&folders, &settings, &records, unknown, now).is_err());
+    }
+
+    #[test]
+    fn a_wait_counts_from_the_last_request_of_any_run() {
+        let last: Timestamp = "2026-12-25T12:00:00Z".parse().unwrap();
+        let pace = Some(Pace {
+            last_request: last,
+            since_rest: 40,
+        });
+        let left = |seconds: i64| {
+            left_to_wait(
+                pace,
+                Seconds::whole(30),
+                2,
+                last.checked_add(seconds.seconds()).unwrap(),
+            )
+        };
+        assert_eq!([0, 45, 60, 90].map(left), [60_000, 15_000, 0, 0]);
+        assert_eq!(left(-5000), 60_000, "a clock that went back");
+        assert_eq!(left_to_wait(None, Seconds::whole(30), 1, last), 0);
+        let pipeline = find_source(false, "cnbv").unwrap().pipeline;
+        let since = |seconds: i64| {
+            since_rest(
+                &pipeline,
+                pace,
+                last.checked_add(seconds.seconds()).unwrap(),
+            )
+        };
+        assert_eq!([0, 1079, 1080, -9].map(since), [40, 40, 0, 40]);
+    }
+
+    #[test]
+    fn a_name_of_the_source_cannot_leave_the_folder() {
+        let definition = find_source(false, "cnbv").unwrap();
+        let path = |report: &str| {
+            original_path(
+                &definition,
+                &Job {
+                    target: target("AMX", "2025-Q1"),
+                    report: report.to_owned(),
+                },
+            )
+        };
+        assert_eq!(path("477523").unwrap(), "cnbv/AMX/2025-Q1/477523.zip");
+        for name in ["../a", "a/b", "", ".a", "a\\b", "a b", "a:b", "é"] {
+            assert!(path(name).is_err(), "{name}");
+        }
+    }
+}
