@@ -1,0 +1,269 @@
+//! The frame of the window: its edges, its shadow and its buttons.
+
+use gpui::{
+    AnyElement, App, Bounds, BoxShadow, CursorStyle, Decorations, Div, HitboxBehavior, IntoElement,
+    MouseButton, ParentElement, Pixels, Point, ResizeEdge, Size, Stateful, Styled, Window,
+    WindowControlArea, canvas, div, point, prelude::*, px,
+};
+
+use crate::assets::Icon;
+use crate::language::texts;
+use crate::theme::{theme, u};
+use crate::ui::{TOOLTIP_DELAY, icon, tooltip};
+
+/// Space around the window for its shadow, where the pointer changes the size.
+const EDGE: Pixels = px(10.0);
+/// Radius of the corners.
+const RADIUS: Pixels = px(12.0);
+/// Size of a button of the window.
+const BUTTON: f32 = 28.0;
+
+/// Puts the content in a window that draws its own edges when the system does not.
+pub fn frame(content: impl IntoElement, window: &mut Window, cx: &App) -> AnyElement {
+    let colors = theme(cx);
+    let Decorations::Client { tiling } = window.window_decorations() else {
+        window.set_client_inset(px(0.0));
+        return div().size_full().bg(colors.frame).child(content).into_any();
+    };
+    window.set_client_inset(EDGE);
+    let inside = div()
+        .size_full()
+        .overflow_hidden()
+        .bg(colors.frame)
+        .border_color(colors.rule)
+        .when(!tiling.top, |div| div.border_t_1())
+        .when(!tiling.bottom, |div| div.border_b_1())
+        .when(!tiling.left, |div| div.border_l_1())
+        .when(!tiling.right, |div| div.border_r_1())
+        .when(!tiling.is_tiled(), |div| {
+            div.shadow(vec![
+                BoxShadow::new(px(0.0), px(1.0), gpui::black().opacity(0.35))
+                    .blur_radius(EDGE / 2.0),
+            ])
+        })
+        .cursor(CursorStyle::Arrow)
+        // The edges are outside this part.
+        .on_mouse_move(|_, _, cx| cx.stop_propagation());
+    div()
+        .id("edges")
+        .size_full()
+        .bg(gpui::transparent_black())
+        .child(edges().absolute().size_full())
+        .when(!tiling.top, |div| div.pt(EDGE))
+        .when(!tiling.bottom, |div| div.pb(EDGE))
+        .when(!tiling.left, |div| div.pl(EDGE))
+        .when(!tiling.right, |div| div.pr(EDGE))
+        .on_mouse_move(|_, window, _| window.refresh())
+        .on_mouse_down(MouseButton::Left, |event, window, _| {
+            let size = window.window_bounds().get_bounds().size;
+            if let Some(edge) = edge(event.position, size) {
+                window.start_window_resize(edge);
+            }
+        })
+        .child(
+            round(
+                inside,
+                tiling.top || tiling.left,
+                tiling.top || tiling.right,
+            )
+            .when(!(tiling.bottom || tiling.left), |div| {
+                div.rounded_bl(RADIUS)
+            })
+            .when(!(tiling.bottom || tiling.right), |div| {
+                div.rounded_br(RADIUS)
+            })
+            .child(content),
+        )
+        .into_any()
+}
+
+fn round(inside: Div, left_is_tiled: bool, right_is_tiled: bool) -> Div {
+    inside
+        .when(!left_is_tiled, |div| div.rounded_tl(RADIUS))
+        .when(!right_is_tiled, |div| div.rounded_tr(RADIUS))
+}
+
+/// Shows the right pointer over the edges.
+fn edges() -> gpui::Canvas<gpui::Hitbox> {
+    canvas(
+        |_, window, _| {
+            let size = window.window_bounds().get_bounds().size;
+            window.insert_hitbox(
+                Bounds::new(point(px(0.0), px(0.0)), size),
+                HitboxBehavior::Normal,
+            )
+        },
+        |_, hitbox, window, _| {
+            let size = window.window_bounds().get_bounds().size;
+            if let Some(edge) = edge(window.mouse_position(), size) {
+                window.set_cursor_style(pointer(edge), &hitbox);
+            }
+        },
+    )
+}
+
+fn pointer(edge: ResizeEdge) -> CursorStyle {
+    match edge {
+        ResizeEdge::Top | ResizeEdge::Bottom => CursorStyle::ResizeUpDown,
+        ResizeEdge::Left | ResizeEdge::Right => CursorStyle::ResizeLeftRight,
+        ResizeEdge::TopLeft | ResizeEdge::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+        ResizeEdge::TopRight | ResizeEdge::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+    }
+}
+
+/// The edge under the pointer. The corners are larger, so that they are easy to reach.
+fn edge(position: Point<Pixels>, size: Size<Pixels>) -> Option<ResizeEdge> {
+    let corner = EDGE * 2.0;
+    let near = |distance: Pixels| {
+        if position.y < distance {
+            (true, false)
+        } else {
+            (false, position.y > size.height - distance)
+        }
+    };
+    let beside = |distance: Pixels| {
+        if position.x < distance {
+            (true, false)
+        } else {
+            (false, position.x > size.width - distance)
+        }
+    };
+    let (top, bottom) = near(EDGE);
+    let (left, right) = beside(EDGE);
+    if !(top || bottom || left || right) {
+        return None;
+    }
+    let (high, low) = near(corner);
+    let (start, end) = beside(corner);
+    Some(match (high, low, start, end) {
+        (true, _, true, _) => ResizeEdge::TopLeft,
+        (true, _, _, true) => ResizeEdge::TopRight,
+        (_, true, true, _) => ResizeEdge::BottomLeft,
+        (_, true, _, true) => ResizeEdge::BottomRight,
+        _ if top => ResizeEdge::Top,
+        _ if bottom => ResizeEdge::Bottom,
+        _ if left => ResizeEdge::Left,
+        _ => ResizeEdge::Right,
+    })
+}
+
+/// Makes a part of the frame move the window, as a title bar does.
+pub fn moves_window(part: Stateful<Div>) -> Stateful<Div> {
+    part.window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(MouseButton::Left, |event, window, _| {
+            if event.click_count == 1 && cfg!(not(target_os = "windows")) {
+                window.start_window_move();
+            }
+        })
+        .on_mouse_down(MouseButton::Right, |event, window, _| {
+            window.show_window_menu(event.position);
+        })
+        .on_click(|event, window, _| {
+            if event.click_count() == 2 {
+                window.zoom_window();
+            }
+        })
+}
+
+/// The buttons of the window.
+pub fn window_buttons(window: &Window, cx: &App) -> Div {
+    let texts = texts(cx);
+    let can = window.window_controls();
+    let (size_icon, size_label) = if window.is_maximized() {
+        (Icon::Restore, texts.restore)
+    } else {
+        (Icon::Maximize, texts.maximize)
+    };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(u(6.0))
+        .when(can.minimize, |buttons| {
+            buttons.child(
+                window_button(
+                    "minimize",
+                    Icon::Minimize,
+                    texts.minimize,
+                    WindowControlArea::Min,
+                    cx,
+                )
+                .on_click(|_, window, _| window.minimize_window()),
+            )
+        })
+        .when(can.maximize, |buttons| {
+            buttons.child(
+                window_button(
+                    "maximize",
+                    size_icon,
+                    size_label,
+                    WindowControlArea::Max,
+                    cx,
+                )
+                .on_click(|_, window, _| window.zoom_window()),
+            )
+        })
+        .child(
+            window_button(
+                "close",
+                Icon::Close,
+                texts.close,
+                WindowControlArea::Close,
+                cx,
+            )
+            .on_click(|_, window, _| window.remove_window()),
+        )
+}
+
+fn window_button(
+    id: &'static str,
+    picture: Icon,
+    label: &'static str,
+    area: WindowControlArea,
+    cx: &App,
+) -> Stateful<Div> {
+    let colors = theme(cx);
+    let closes = matches!(area, WindowControlArea::Close);
+    div()
+        .id(id)
+        .role(gpui::Role::Button)
+        .aria_label(label)
+        .window_control_area(area)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(u(BUTTON))
+        .rounded(u(6.0))
+        .text_color(colors.text_2)
+        .hover(move |style| {
+            if closes {
+                style.bg(colors.close).text_color(colors.on_close)
+            } else {
+                style.bg(colors.frame_hover)
+            }
+        })
+        // A press on a button does not move the window.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(icon(picture).size(u(14.0)))
+        .tooltip(move |_, cx| tooltip(label, cx))
+        .tooltip_show_delay(TOOLTIP_DELAY)
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::size;
+
+    use super::*;
+
+    #[test]
+    fn the_corners_are_easier_to_reach_than_the_edges() {
+        let window = size(px(400.0), px(300.0));
+        let at = |x, y| edge(point(px(x), px(y)), window);
+        assert_eq!(at(200.0, 150.0), None);
+        assert_eq!(at(15.0, 15.0), None);
+        assert_eq!(at(15.0, 5.0), Some(ResizeEdge::TopLeft));
+        assert_eq!(at(200.0, 5.0), Some(ResizeEdge::Top));
+        assert_eq!(at(395.0, 150.0), Some(ResizeEdge::Right));
+        assert_eq!(at(395.0, 285.0), Some(ResizeEdge::BottomRight));
+    }
+}

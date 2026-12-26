@@ -27,6 +27,7 @@ gpui_platform = { version = "=0.3.0", default-features = false }
 
 base64 = "0.23.1"
 dirs = "6.0.0"
+futures = "0.3.31"
 getrandom = "0.4.4"
 jiff = { version = "0.2.46", features = ["serde"] }
 parquet = { version = "60.2.0", default-features = false, features = ["zstd"] }
@@ -38,7 +39,7 @@ sha2 = "0.11.3"
 sys-locale = "0.3.2"
 tempfile = "3.27.0"
 thiserror = "2.0.24"
-toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
+toml = { version = "1.2.3", default-features = false, features = ["display", "parse", "serde", "std"] }
 
 # Full debug information makes the build folder several gigabytes larger.
 [profile.dev]

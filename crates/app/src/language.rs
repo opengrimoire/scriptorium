@@ -1,0 +1,474 @@
+//! The texts of the interface, in English and Spanish, side by side so that none can be missing.
+
+use gpui::{App, Global};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use scriptorium_protocol::{
+    Blocked, CellState, FailureKind, Localized, ReportState, RunState, ScriptState, StopReason,
+};
+use serde::{Deserialize, Serialize};
+
+/// A language of the interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Language {
+    /// English.
+    En,
+    /// Spanish.
+    Es,
+}
+
+impl Global for Language {}
+
+impl Language {
+    /// The language of the system, or English.
+    pub fn of_system() -> Self {
+        match sys_locale::get_locale() {
+            Some(name) if name.to_lowercase().starts_with("es") => Self::Es,
+            _ => Self::En,
+        }
+    }
+
+    /// The other one.
+    pub fn other(self) -> Self {
+        match self {
+            Self::En => Self::Es,
+            Self::Es => Self::En,
+        }
+    }
+
+    /// The texts.
+    pub fn texts(self) -> &'static Texts {
+        match self {
+            Self::En => &EN,
+            Self::Es => &ES,
+        }
+    }
+
+    /// A text of the collector.
+    pub fn of(self, text: &Localized) -> String {
+        match self {
+            Self::En => text.en.clone(),
+            Self::Es => text.es.clone(),
+        }
+    }
+
+    /// A day, such as `28 Jan 2027`.
+    pub fn day(self, day: Date) -> String {
+        const EN: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        const ES: [&str; 12] = [
+            "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
+        ];
+        let names = match self {
+            Self::En => EN,
+            Self::Es => ES,
+        };
+        let month = usize::try_from(day.month() - 1)
+            .ok()
+            .and_then(|month| names.get(month))
+            .unwrap_or(&"");
+        format!("{} {month} {}", day.day(), day.year())
+    }
+
+    /// A moment on the clock of the person, such as `28 Jan 2027, 16:05`.
+    pub fn moment(self, moment: Timestamp) -> String {
+        let local = moment.to_zoned(TimeZone::system());
+        format!("{}, {}", self.day(local.date()), local.strftime("%H:%M"))
+    }
+
+    /// A length of time in two units at most, such as `1 h 05 min`.
+    pub fn duration(self, seconds: f64) -> String {
+        const MINUTE: u64 = 60;
+        const HOUR: u64 = 60 * MINUTE;
+        const DAY: u64 = 24 * HOUR;
+        if seconds < 10.0 {
+            let text = format!("{seconds:.1}");
+            let text = text.strip_suffix(".0").unwrap_or(&text);
+            return format!("{text} s");
+        }
+        // The number is positive and small enough.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let seconds = seconds.round() as u64;
+        match seconds {
+            0..MINUTE => format!("{seconds} s"),
+            MINUTE..HOUR if seconds < 10 * MINUTE && !seconds.is_multiple_of(MINUTE) => {
+                format!("{} min {:02} s", seconds / MINUTE, seconds % MINUTE)
+            }
+            MINUTE..HOUR => format!("{} min", seconds / MINUTE),
+            HOUR..DAY => format!("{} h {:02} min", seconds / HOUR, seconds % HOUR / MINUTE),
+            _ => format!("{} d {:02} h", seconds / DAY, seconds % DAY / HOUR),
+        }
+    }
+
+    /// A count with its noun.
+    pub fn count(self, count: u64, noun: &Noun) -> String {
+        let words = match self {
+            Self::En => &noun.en,
+            Self::Es => &noun.es,
+        };
+        format!("{} {}", group(count), words[usize::from(count != 1)])
+    }
+}
+
+/// A noun for one and for several.
+pub struct Noun {
+    en: [&'static str; 2],
+    es: [&'static str; 2],
+}
+
+pub const REPORTS: Noun = Noun {
+    en: ["report", "reports"],
+    es: ["reporte", "reportes"],
+};
+pub const FILES: Noun = Noun {
+    en: ["file", "files"],
+    es: ["archivo", "archivos"],
+};
+pub const MONTHS: Noun = Noun {
+    en: ["month", "months"],
+    es: ["mes", "meses"],
+};
+pub const QUARTERS: Noun = Noun {
+    en: ["quarter", "quarters"],
+    es: ["trimestre", "trimestres"],
+};
+
+/// A number with commas, as in the United States and Mexico.
+pub fn group(number: u64) -> String {
+    group_digits(&number.to_string())
+}
+
+/// Commas between the groups of three digits.
+pub fn group_digits(digits: &str) -> String {
+    let mut text = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// A size, such as `1.4 GB`.
+pub fn size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    // A size on a screen needs no more precision than this.
+    #[allow(clippy::cast_precision_loss)]
+    let mut size = bytes as f64;
+    let mut unit = 0;
+    while size >= 999.5 && unit + 1 < UNITS.len() {
+        size /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 || size >= 9.95 {
+        format!("{size:.0} {}", UNITS[unit])
+    } else {
+        format!("{size:.1} {}", UNITS[unit])
+    }
+}
+
+macro_rules! texts {
+    ($($name:ident: $en:literal, $es:literal;)*) => {
+        /// All the texts of a language.
+        pub struct Texts { $(pub $name: &'static str,)* }
+        static EN: Texts = Texts { $($name: $en,)* };
+        static ES: Texts = Texts { $($name: $es,)* };
+    };
+}
+
+texts! {
+    // Navigation and window.
+    map: "Map", "Mapa";
+    dashboard: "Dashboard", "Tablero";
+    pipelines: "Pipelines", "Procesos";
+    runs: "Runs", "Ejecuciones";
+    data: "Data", "Datos";
+    minimize: "Minimize", "Minimizar";
+    maximize: "Maximize", "Maximizar";
+    restore: "Restore", "Restaurar";
+    close: "Close", "Cerrar";
+    back: "Back", "Volver";
+    help: "Explanation", "Explicación";
+    to_light: "Light theme", "Tema claro";
+    to_dark: "Dark theme", "Tema oscuro";
+    other_language: "Español", "English";
+    // Places and connection.
+    here: "This computer", "Esta computadora";
+    practice: "Practice", "Práctica";
+    practice_help: "Invented data on that computer, with its own folder. Nothing goes to the internet.", "Datos inventados en esa computadora, con su propia carpeta. Nada sale a internet.";
+    data_in: "Data in", "Datos en";
+    connecting: "Connecting", "Conectando";
+    disconnected: "Disconnected", "Sin conexión";
+    disconnected_help: "The app tries again by itself. A run without reviews continues on the other computer.", "La aplicación lo intenta de nuevo sola. Una ejecución sin revisiones continúa en la otra computadora.";
+    connect_now: "Try now", "Intentar ahora";
+    other_version: "The collector has another version. Install both programs again.", "El recolector tiene otra versión. Instala los dos programas de nuevo.";
+    unknown_host: "This name cannot be used.", "Este nombre no se puede usar.";
+    // States of the data.
+    available: "Available", "Disponible";
+    available_help: "The source has it, and we do not.", "La fuente lo tiene y nosotros no.";
+    saved: "Saved", "Guardado";
+    saved_help: "The original file is here, unchanged.", "El archivo original está aquí, sin cambios.";
+    read: "Read", "Leído";
+    read_help: "A program took its numbers out.", "Un programa extrajo sus números.";
+    checked: "Checked", "Revisado";
+    checked_help: "Its numbers passed all the checks.", "Sus números pasaron todas las revisiones.";
+    published: "Published", "Publicado";
+    published_help: "Everyone can download it.", "Todos lo pueden descargar.";
+    absent: "No report", "Sin reporte";
+    absent_help: "The source shows none, but it has earlier and later ones.", "La fuente no muestra ninguno, pero tiene anteriores y posteriores.";
+    expected: "Expected", "Esperado";
+    expected_help: "Not public yet. The date comes from the same report one year earlier.", "Aún no es público. La fecha viene del mismo reporte un año antes.";
+    next: "Next", "Siguiente";
+    select_available: "Select available", "Elegir disponibles";
+    empty_map: "No data yet", "Aún no hay datos";
+    map_help: "Click a quarter to see its data. Drag, or hold Ctrl, to select several.", "Haz clic en un trimestre para ver sus datos. Arrastra, o mantén Ctrl, para elegir varios.";
+    // A report.
+    report: "Report", "Reporte";
+    quarter: "Quarter", "Trimestre";
+    period_end: "Period end", "Fin del periodo";
+    sent: "Sent", "Enviado";
+    form: "Form", "Formulario";
+    file_size: "Size", "Tamaño";
+    checksum: "Checksum", "Suma de verificación";
+    official: "Official page", "Página oficial";
+    save_copy: "Save a copy", "Guardar una copia";
+    save_copy_help: "The stored original, compared with its checksum. Do not open a file that you do not trust.", "El original guardado, comparado con su suma de verificación. No abras un archivo en el que no confías.";
+    saving: "Saving", "Guardando";
+    copy_saved: "Saved and checked", "Guardada y revisada";
+    copy_failed: "Not saved", "No se guardó";
+    income: "Income", "Resultados";
+    balance: "Balance sheet", "Balance";
+    cash_flow: "Cash flow", "Flujo de efectivo";
+    other_sections: "More", "Más";
+    no_numbers: "No extracted numbers yet", "Aún no hay números extraídos";
+    earlier: "Earlier quarter", "Trimestre anterior";
+    later: "Later quarter", "Trimestre siguiente";
+    loading: "Loading", "Cargando";
+    thousands: "thousands", "miles";
+    millions: "millions", "millones";
+    // A plan.
+    to_download: "To download", "Por descargar";
+    already_saved: "Already saved", "Ya guardados";
+    requests: "Requests", "Solicitudes";
+    time: "Time", "Tiempo";
+    time_help: "The waits only. The answers of the server add a little.", "Solo las esperas. Las respuestas del servidor agregan un poco.";
+    wait: "Wait", "Espera";
+    wait_help: "A random time in this range before each request. The minimum protects the server and cannot be lower.", "Un tiempo al azar en este rango antes de cada solicitud. El mínimo protege al servidor y no puede ser menor.";
+    shorter: "Shorter", "Menos";
+    longer: "Longer", "Más";
+    review: "Review after each report", "Revisar después de cada reporte";
+    review_help: "The run waits for you after each report. Without this, it goes to the end alone, and any problem still stops it.", "La ejecución te espera después de cada reporte. Sin esto, llega al final sola, y cualquier problema la detiene.";
+    result: "Result", "Resultado";
+    result_good: "Works", "Funciona";
+    result_refusal: "Refusal", "Rechazo";
+    result_unexpected: "Unexpected answer", "Respuesta inesperada";
+    result_power_cut: "Power cut", "Apagón";
+    start: "Start", "Iniciar";
+    continue_rest: "Continue", "Continuar";
+    cancel: "Cancel", "Cancelar";
+    warning: "This is a public server that everybody needs. Too many requests can slow it down, or close our access for good.", "Este es un servidor público que todos necesitan. Demasiadas solicitudes pueden hacerlo lento, o cerrar nuestro acceso para siempre.";
+    understood: "I understand, and I want to contact this server", "Entiendo, y quiero contactar a este servidor";
+    invented: "Invented source. Nothing goes to the internet.", "Fuente inventada. Nada sale a internet.";
+    no_script: "Its script does not exist yet.", "Su programa aún no existe.";
+    elsewhere: "Finance Grimoire downloads this source.", "Finance Grimoire descarga esta fuente.";
+    busy: "Another run uses this source.", "Otra ejecución usa esta fuente.";
+    nothing_to_get: "Everything is already here.", "Todo está aquí.";
+    disk_full: "There is not enough free disk space.", "No hay suficiente espacio libre en el disco.";
+    plan_changed: "The data changed. Look at the plan again.", "Los datos cambiaron. Mira el plan de nuevo.";
+    // Runs.
+    no_runs: "No runs yet", "Aún no hay ejecuciones";
+    requesting: "Asking", "Preguntando";
+    waiting: "Waiting", "Esperando";
+    resting: "Resting", "Descansando";
+    in_review: "Waiting for your review", "Espera tu revisión";
+    finished: "Finished", "Terminada";
+    stopped: "Stopped", "Detenida";
+    by_person: "Stopped by you", "Detenida por ti";
+    refused: "The server refused", "El servidor rechazó";
+    unexpected: "Unexpected answer", "Respuesta inesperada";
+    connection: "No connection to the source", "Sin conexión con la fuente";
+    disk: "Not enough disk space", "Sin espacio en el disco";
+    interrupted: "Interrupted", "Interrumpida";
+    interrupted_help: "The computer or the program stopped in the middle. Everything saved before is safe.", "La computadora o el programa se detuvo a la mitad. Todo lo guardado antes está a salvo.";
+    stop: "Stop", "Detener";
+    accept: "It is good, next", "Está bien, sigue";
+    of: "of", "de";
+    continues: "Continues run", "Continúa la ejecución";
+    started: "Started", "Inicio";
+    waited: "Waited", "Esperó";
+    rested: "Rested", "Descansó";
+    asked: "Asked", "Preguntó";
+    answered: "Answered", "Respondió";
+    accepted: "Accepted", "Aceptada";
+    review_asked: "Waits for a review", "Espera una revisión";
+    // Pipelines.
+    each: "Each", "Cada";
+    each_report: "Each report", "Cada reporte";
+    before_request: "Before each request", "Antes de cada solicitud";
+    rest_after: "Rest", "Descanso";
+    stops_if: "Stops if", "Se detiene si";
+    stop_refused: "The server refuses, or asks for a captcha", "El servidor rechaza, o pide un captcha";
+    stop_unexpected: "The answer is not the expected one", "La respuesta no es la esperada";
+    stop_connection: "There is no answer", "No hay respuesta";
+    stop_disk: "The disk is almost full", "El disco está casi lleno";
+    stop_help: "It never tries again by itself. Everything saved stays, and you get a notification.", "Nunca lo intenta de nuevo sola. Todo lo guardado se queda, y recibes una notificación.";
+    workload: "Expected time", "Tiempo esperado";
+    use_available: "All available", "Todos los disponibles";
+    reports: "Reports", "Reportes";
+    usual: "Usual", "Usual";
+    range: "Range", "Rango";
+    first_minutes: "First requests", "Primeras solicitudes";
+    working: "Working", "Funciona";
+    planned: "Planned", "Planeado";
+    in_grimoire: "In Finance Grimoire", "En Finance Grimoire";
+    broken: "Broken", "Roto";
+    retired: "Retired", "Retirado";
+    this_computer_step: "On our computer", "En nuestra computadora";
+    // Dashboard.
+    coverage: "Quarters", "Trimestres";
+    companies: "Companies", "Empresas";
+    next_reports: "Next reports", "Próximos reportes";
+    storage: "Storage", "Almacenamiento";
+    free: "Free", "Libre";
+    other_data: "Other data", "Otros datos";
+    sources: "Sources", "Fuentes";
+    last_request: "Last request", "Última solicitud";
+    refusals: "Refusals", "Rechazos";
+    never: "Never", "Nunca";
+    late: "Late", "Atrasado";
+    // Problems.
+    half_written: "Half-written files stay in the folder. They do not count as saved.", "Hay archivos a medio escribir en la carpeta. No cuentan como guardados.";
+    unreadable: "Some data cannot be read", "Algunos datos no se pueden leer";
+    not_found: "It is not there anymore.", "Ya no está ahí.";
+    damaged: "The stored file is damaged or has an unknown form.", "El archivo guardado está dañado o tiene una forma desconocida.";
+    not_possible: "This cannot start now.", "Esto no puede iniciar ahora.";
+    failed: "It did not work.", "No funcionó.";
+}
+
+impl Texts {
+    /// The name of a state of the map, and its meaning.
+    pub fn cell(&self, state: CellState) -> (&'static str, &'static str) {
+        match state {
+            CellState::Report(ReportState::Available) => (self.available, self.available_help),
+            CellState::Report(ReportState::Saved) => (self.saved, self.saved_help),
+            CellState::Report(ReportState::Read) => (self.read, self.read_help),
+            CellState::Report(ReportState::Checked) => (self.checked, self.checked_help),
+            CellState::Report(ReportState::Published) => (self.published, self.published_help),
+            CellState::Absent => (self.absent, self.absent_help),
+            CellState::Expected => (self.expected, self.expected_help),
+        }
+    }
+
+    /// Why a run cannot start.
+    pub fn blocked(&self, blocked: Blocked) -> &'static str {
+        match blocked {
+            Blocked::NoScript => self.no_script,
+            Blocked::Elsewhere => self.elsewhere,
+            Blocked::Busy => self.busy,
+            Blocked::NothingToGet => self.nothing_to_get,
+            Blocked::DiskFull => self.disk_full,
+        }
+    }
+
+    /// The state of a run.
+    pub fn run(&self, state: &RunState) -> &'static str {
+        match state {
+            RunState::Requesting => self.requesting,
+            RunState::Waiting { .. } => self.waiting,
+            RunState::Resting { .. } => self.resting,
+            RunState::Review => self.in_review,
+            RunState::Stopped { reason } => self.stop_reason(*reason),
+            RunState::Finished => self.finished,
+        }
+    }
+
+    /// Why a run stopped.
+    pub fn stop_reason(&self, reason: StopReason) -> &'static str {
+        match reason {
+            StopReason::Person => self.by_person,
+            StopReason::Refused => self.refused,
+            StopReason::Unexpected => self.unexpected,
+            StopReason::Connection => self.connection,
+            StopReason::Disk => self.disk,
+            StopReason::Interrupted => self.interrupted,
+        }
+    }
+
+    /// The state of a script.
+    pub fn script(&self, state: ScriptState) -> &'static str {
+        match state {
+            ScriptState::Working => self.working,
+            ScriptState::Elsewhere => self.in_grimoire,
+            ScriptState::Planned => self.planned,
+            ScriptState::Broken => self.broken,
+            ScriptState::Retired => self.retired,
+        }
+    }
+
+    /// Why a question has no answer.
+    pub fn failure(&self, kind: FailureKind) -> &'static str {
+        match kind {
+            FailureKind::NotFound => self.not_found,
+            FailureKind::Damaged => self.damaged,
+            FailureKind::Blocked => self.not_possible,
+            FailureKind::PlanChanged => self.plan_changed,
+            FailureKind::Unknown | FailureKind::Internal => self.failed,
+        }
+    }
+}
+
+/// The language now.
+pub fn language(cx: &App) -> Language {
+    *cx.global::<Language>()
+}
+
+/// The texts now.
+pub fn texts(cx: &App) -> &'static Texts {
+    language(cx).texts()
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::civil::date;
+
+    use super::*;
+
+    #[test]
+    fn a_duration_has_two_units_at_most() {
+        let cases = [
+            (0.125, "0.1 s"),
+            (2.0, "2 s"),
+            (45.0, "45 s"),
+            (120.0, "2 min"),
+            (125.0, "2 min 05 s"),
+            (1500.0, "25 min"),
+            (3900.0, "1 h 05 min"),
+            (93_600.0, "1 d 02 h"),
+        ];
+        for (seconds, text) in cases {
+            assert_eq!(Language::En.duration(seconds), text);
+        }
+    }
+
+    #[test]
+    fn sizes_and_numbers_are_short() {
+        assert_eq!(size(0), "0 B");
+        assert_eq!(size(1_400_000), "1.4 MB");
+        assert_eq!(size(999_999), "1.0 MB");
+        assert_eq!(size(22_000_000_000), "22 GB");
+        assert_eq!(group(1_394), "1,394");
+        assert_eq!(group(100), "100");
+        assert_eq!(group(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn dates_and_counts_follow_the_language() {
+        assert_eq!(Language::Es.day(date(2027, 1, 28)), "28 ene 2027");
+        assert_eq!(Language::En.count(1, &REPORTS), "1 report");
+        assert_eq!(Language::Es.count(1_200, &REPORTS), "1,200 reportes");
+    }
+}
