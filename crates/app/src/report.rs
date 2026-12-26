@@ -509,7 +509,7 @@ impl ReportView {
                 .role(Role::Tab)
                 .aria_label(name.clone())
                 .aria_selected(chosen)
-                .tab_stop(true)
+                .tab_index(0)
                 .flex()
                 .flex_none()
                 .items_center()

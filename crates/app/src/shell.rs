@@ -114,6 +114,11 @@ impl Shell {
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.apply_theme(window.appearance(), cx);
             }),
+            // Keys reach nothing while the control that had the focus is gone.
+            cx.on_focus_lost(window, |this, window, cx| {
+                let near = window.focus_lost_restore_target(cx);
+                window.focus(near.as_ref().unwrap_or(&this.focus), cx);
+            }),
         ];
         let shell = Self {
             store,
@@ -632,7 +637,7 @@ fn navigation_item(
     div()
         .id(id)
         .aria_label(name.clone())
-        .tab_stop(true)
+        .tab_index(0)
         .relative()
         .flex()
         .items_center()
@@ -672,7 +677,7 @@ fn menu_item(
         .role(Role::MenuItemCheckBox)
         .aria_label(name.clone())
         .aria_selected(chosen)
-        .tab_stop(true)
+        .tab_index(0)
         .flex()
         .items_center()
         .gap(u(8.0))

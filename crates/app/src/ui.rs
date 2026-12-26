@@ -10,6 +10,7 @@ use gpui::{
 
 use crate::assets::{FONT, Icon};
 use crate::language::texts;
+use crate::shell::{NextControl, PreviousControl};
 use crate::theme::{theme, u};
 
 /// Time before a tooltip appears.
@@ -232,7 +233,7 @@ impl RenderOnce for Button {
             })
             .when(!self.disabled, |button| {
                 button
-                    .tab_stop(true)
+                    .tab_index(0)
                     .focus_visible(move |style| style.border_color(colors.select))
                     .hover(move |style| style.bg(hover))
                     .when_some(self.press, |button, press| {
@@ -349,7 +350,7 @@ pub fn checkbox(
         } else {
             Toggled::False
         })
-        .tab_stop(true)
+        .tab_index(0)
         .flex()
         .items_center()
         .gap(u(8.0))
@@ -416,6 +417,41 @@ pub fn in_the_middle(children: impl IntoIterator<Item = AnyElement>) -> Div {
         .children(children)
 }
 
+/// Moves the focus to the next control inside an element, and starts again after the last one.
+fn focus_next_inside(area: &FocusHandle, window: &mut Window, cx: &mut App) {
+    if area.contains_focused(window, cx) {
+        window.focus_next(cx);
+    }
+    if !area.contains_focused(window, cx) {
+        window.focus(area, cx);
+        window.focus_next(cx);
+    }
+}
+
+/// Moves the focus to the control before inside an element, and starts again from the last one.
+fn focus_previous_inside(area: &FocusHandle, window: &mut Window, cx: &mut App) {
+    let before = window.focused(cx);
+    if before.as_ref() != Some(area) && area.contains_focused(window, cx) {
+        window.focus_prev(cx);
+        if area.contains_focused(window, cx) && !area.is_focused(window) {
+            return;
+        }
+    }
+    // The last control is the one from which the next one is outside.
+    window.focus(area, cx);
+    let mut last = area.clone();
+    loop {
+        window.focus_next(cx);
+        match window.focused(cx) {
+            Some(next) if next != last && next != *area && area.contains(&next, window) => {
+                last = next;
+            }
+            _ => break,
+        }
+    }
+    window.focus(&last, cx);
+}
+
 /// A dialog over the whole window. A press outside of it closes it.
 pub fn dialog(
     label: &'static str,
@@ -427,6 +463,7 @@ pub fn dialog(
 ) -> AnyElement {
     let colors = theme(cx);
     let size = window.viewport_size();
+    let (next, previous) = (focus.clone(), focus.clone());
     deferred(
         anchored().position(point(px(0.0), px(0.0))).child(
             div()
@@ -446,6 +483,12 @@ pub fn dialog(
                         .aria_label(label)
                         .track_focus(focus)
                         .tab_group()
+                        .on_action(move |_: &NextControl, window, cx| {
+                            focus_next_inside(&next, window, cx);
+                        })
+                        .on_action(move |_: &PreviousControl, window, cx| {
+                            focus_previous_inside(&previous, window, cx);
+                        })
                         .w(u(420.0))
                         .p(u(20.0))
                         .rounded(u(8.0))

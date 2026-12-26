@@ -333,7 +333,7 @@ impl RunsView {
                 .role(Role::Tab)
                 .aria_label(format!("{source}, {}", texts.run(&run.state)))
                 .aria_selected(selected)
-                .tab_stop(true)
+                .tab_index(0)
                 .h(u(52.0))
                 .px(u(8.0))
                 .flex()

@@ -191,6 +191,9 @@ impl MapView {
 
     /// Clears what the person chose last. Returns false if there was nothing.
     pub fn go_back(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.plan.update(cx, PlanView::go_back) {
+            return true;
+        }
         if self.selection.is_empty() && self.filter.is_none() {
             return false;
         }
@@ -541,7 +544,7 @@ impl MapView {
                     } else {
                         Toggled::False
                     })
-                    .tab_stop(true)
+                    .tab_index(0)
                     .flex()
                     .items_center()
                     .gap(u(8.0))
