@@ -1,0 +1,12 @@
+# Local planning notes
+goal/
+
+# Local data. Downloaded files never belong in Git.
+/local/
+
+# Environment and keys
+.env
+.env.*
+!.env.example
+*.pem
+*.key
