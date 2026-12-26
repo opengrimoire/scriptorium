@@ -1,0 +1,75 @@
+//! The collector: scripts, limits, original files and their records.
+//!
+//! It has two kinds of process. `serve` answers one app. `work` follows one confirmed plan. They only meet in the
+//! records, so a run lives longer than the connection that started it.
+
+pub mod catalog;
+pub mod config;
+pub mod definitions;
+pub mod engine;
+pub mod files;
+pub mod folders;
+pub mod grimoire;
+pub mod import;
+pub mod numbers;
+pub mod plan;
+pub mod practice;
+pub mod records;
+pub mod recovery;
+mod rows;
+pub mod serve;
+pub mod work;
+
+use std::path::PathBuf;
+
+use thiserror::Error;
+
+/// Why the collector could not do something.
+#[derive(Debug, Error)]
+pub enum Error {
+    /// A file or folder cannot be used.
+    #[error("{path}: {source}")]
+    File {
+        /// The file or folder.
+        path: PathBuf,
+        /// The reason of the system.
+        source: std::io::Error,
+    },
+    /// The records cannot be used.
+    #[error("the records: {0}")]
+    Records(#[from] rusqlite::Error),
+    /// A file or a message does not have the expected form.
+    #[error("{what}: {detail}")]
+    Form {
+        /// The file or the message.
+        what: String,
+        /// What is wrong.
+        detail: String,
+    },
+    /// The question is about something that does not exist.
+    #[error("{0} does not exist")]
+    NotFound(String),
+    /// Another run uses the source.
+    #[error("another run uses the source {0}")]
+    Busy(String),
+}
+
+impl Error {
+    /// Returns a function that adds the path to an error of the system.
+    pub fn at(path: impl Into<PathBuf>) -> impl FnOnce(std::io::Error) -> Self {
+        let path = path.into();
+        move |source| Self::File { path, source }
+    }
+
+    /// Returns a function that says what has a wrong form.
+    pub fn form<E: std::fmt::Display>(what: impl Into<String>) -> impl FnOnce(E) -> Self {
+        let what = what.into();
+        move |detail| Self::Form {
+            what,
+            detail: detail.to_string(),
+        }
+    }
+}
+
+/// Result of the collector.
+pub type Result<T> = std::result::Result<T, Error>;

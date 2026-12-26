@@ -1,5 +1,7 @@
 //! Messages between the app and the collector: one JSON object in each line.
 
+use std::io::{self, BufRead, Read};
+
 use serde::{Deserialize, Serialize};
 
 use crate::{Catalog, Command, Entry, Order, Plan, Run, RunId, Sections, SourceId, Table};
@@ -185,6 +187,30 @@ pub enum FailureKind {
     Unknown,
     /// Another problem.
     Internal,
+}
+
+/// Reads one line, or none at the end. A longer line than [`LONGEST_LINE`] is an error, so the other side cannot fill
+/// the memory.
+///
+/// # Errors
+///
+/// Fails if the line cannot be read, is too long, or is not text.
+pub fn read_line(input: &mut impl BufRead) -> io::Result<Option<String>> {
+    let mut line = Vec::new();
+    let limit = LONGEST_LINE as u64 + 1;
+    input.by_ref().take(limit).read_until(b'\n', &mut line)?;
+    match line.pop() {
+        None => Ok(None),
+        Some(b'\n') => String::from_utf8(line)
+            .map(Some)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+        Some(_) if line.len() >= LONGEST_LINE => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "a line is too long",
+        )),
+        // The other side ended in the middle of a line.
+        Some(_) => Ok(None),
+    }
 }
 
 #[cfg(test)]

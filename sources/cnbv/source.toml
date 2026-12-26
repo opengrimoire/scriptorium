@@ -5,6 +5,7 @@ name = { en = "CNBV", es = "CNBV" }
 site = "https://stivconsultasexternas.cnbv.gob.mx/ConsultaInformacionEmisoras.aspx"
 region = "mx"
 script = "planned"
+file_ending = "zip"
 
 [pipeline]
 group = { en = "company and year", es = "empresa y año" }

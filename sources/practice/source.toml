@@ -3,6 +3,7 @@ name = { en = "Practice", es = "Práctica" }
 site = "https://example.invalid/"
 region = "practice"
 script = "working"
+file_ending = "json"
 
 [pipeline]
 group = { en = "company and year", es = "empresa y año" }

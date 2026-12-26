@@ -1,0 +1,186 @@
+//! The real program: an app asks over pipes, a run lives longer than its connection, and the power goes off.
+
+use std::io::{BufReader, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use scriptorium_protocol::{
+    Ask, Blocked, FailureKind, Greeting, Line, Order, Plan, Practice, Problem, Question, Reply,
+    ReportKey, Run, RunState, Seconds, StopReason, Target, VERSION, Wait, read_line,
+};
+
+const PATIENCE: Duration = Duration::from_secs(40);
+
+struct App {
+    process: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    asked: u64,
+}
+
+impl App {
+    fn start(folder: &Path) -> Self {
+        let mut process = Command::new(env!("CARGO_BIN_EXE_scriptorium-collector"))
+            .args(["serve", "--practice"])
+            .env("SCRIPTORIUM_DATA", folder)
+            .env("SCRIPTORIUM_CONFIG", folder)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("the collector");
+        let input = process.stdin.take().expect("its input");
+        let mut output = BufReader::new(process.stdout.take().expect("its output"));
+        let line = read_line(&mut output).expect("a line").expect("a greeting");
+        let greeting: Greeting = serde_json::from_str(&line).expect("a greeting");
+        assert_eq!((greeting.protocol, greeting.practice), (VERSION, true));
+        Self {
+            process,
+            input,
+            output,
+            asked: 0,
+        }
+    }
+
+    fn ask(&mut self, ask: Ask) -> Reply {
+        self.asked += 1;
+        let question = Question {
+            id: self.asked,
+            ask,
+        };
+        let text = serde_json::to_string(&question).expect("JSON");
+        writeln!(self.input, "{text}").expect("the collector listens");
+        loop {
+            let line = read_line(&mut self.output)
+                .expect("a line")
+                .expect("a line");
+            if let Line::Answer { id, reply } = serde_json::from_str(&line).expect("an answer") {
+                assert_eq!(id, self.asked);
+                return *reply;
+            }
+        }
+    }
+
+    fn plan(&mut self, order: Order) -> Plan {
+        match self.ask(Ask::Plan { order }) {
+            Reply::Plan(plan) => plan,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn newest(&mut self) -> Run {
+        match self.ask(Ask::Runs) {
+            Reply::Runs(mut runs) => runs.remove(0),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn wait_for_end(&mut self) -> Run {
+        let start = Instant::now();
+        loop {
+            let run = self.newest();
+            if run.state.is_over() {
+                return run;
+            }
+            assert!(start.elapsed() < PATIENCE, "{run:?}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// Ends the collector without a word, as a lost connection does.
+    fn lose(mut self) {
+        self.process.kill().expect("the collector ends");
+        self.process.wait().expect("the collector ended");
+    }
+}
+
+fn order(practice: Practice) -> Order {
+    Order {
+        source: "practice".to_owned(),
+        targets: ["2025-Q2", "2025-Q3"]
+            .map(|quarter| Target {
+                company: "GAMA".to_owned(),
+                quarter: quarter.parse().expect("a quarter"),
+            })
+            .to_vec(),
+        wait: Wait {
+            from: Seconds::whole(1),
+            to: Seconds::whole(1),
+        },
+        review: false,
+        continues: None,
+        practice: Some(practice),
+    }
+}
+
+#[test]
+fn a_run_lives_longer_than_its_connection() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let mut app = App::start(folder.path());
+    let plan = app.plan(order(Practice::Good));
+    assert_eq!(plan.blocked, None);
+    let mut changed = plan.clone();
+    changed.order.targets.pop();
+    match app.ask(Ask::Start {
+        plan: Box::new(changed),
+    }) {
+        Reply::Failed(failure) => assert_eq!(failure.kind, FailureKind::PlanChanged),
+        other => panic!("{other:?}"),
+    }
+    let start = Ask::Start {
+        plan: Box::new(plan),
+    };
+    assert_eq!(app.ask(start), Reply::Started(1));
+    assert_eq!(app.plan(order(Practice::Good)).blocked, Some(Blocked::Busy));
+    app.lose();
+
+    let mut app = App::start(folder.path());
+    assert!(!app.newest().state.is_over(), "nobody interrupted it");
+    let run = app.wait_for_end();
+    assert_eq!(
+        (run.state, run.saved, run.requests),
+        (RunState::Finished, 2, 5)
+    );
+    match app.ask(Ask::Original {
+        report: ReportKey {
+            source: "practice".to_owned(),
+            company: "GAMA".to_owned(),
+            report: "GAMA-2025-Q2".to_owned(),
+        },
+        offset: 0,
+    }) {
+        Reply::Original(chunk) => assert_eq!(chunk.name, "GAMA-2025-Q2.json"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_power_cut_ends_the_run_and_a_person_continues_it() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let mut app = App::start(folder.path());
+    let plan = app.plan(order(Practice::PowerCut));
+    let start = Ask::Start {
+        plan: Box::new(plan),
+    };
+    assert_eq!(app.ask(start), Reply::Started(1));
+    let run = app.wait_for_end();
+    let reason = StopReason::Interrupted;
+    assert_eq!((run.state, run.saved), (RunState::Stopped { reason }, 1));
+    match app.ask(Ask::Catalog) {
+        Reply::Catalog(catalog) => {
+            assert_eq!(catalog.problems, [Problem::HalfWritten { files: 1 }]);
+            assert_eq!(catalog.regions.len(), 1, "practice never shows real data");
+        }
+        other => panic!("{other:?}"),
+    }
+    let mut next = order(Practice::Good);
+    next.continues = Some(run.id);
+    let plan = app.plan(next);
+    assert_eq!((plan.already_here, plan.work.reports), (1, 1));
+    let start = Ask::Start {
+        plan: Box::new(plan),
+    };
+    assert_eq!(app.ask(start), Reply::Started(2));
+    let run = app.wait_for_end();
+    assert_eq!((run.state, run.saved), (RunState::Finished, 1));
+}
