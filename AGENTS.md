@@ -147,4 +147,4 @@ The collector also has commands of its own:
 
 The data is in `~/.local/share/scriptorium/` and the configuration in `~/.config/scriptorium/`. `SCRIPTORIUM_DATA` and `SCRIPTORIUM_CONFIG` replace them. The setting `finance_grimoire` in `collector.toml` is the folder with the data of the United States, and the collector only reads it.
 
-`sources/<source>/example.toml` has the real report that the drawings of the steps show in the Pipelines view (`crates/app/src/scenes.rs`). Each value comes from the saved originals. A source without this file shows only the text of each step.
+`sources/<source>/example.toml` has the real report that the drawings of the steps show in the Pipelines view (`crates/app/src/scenes.rs`). Each value comes from the saved originals, and `[page]` has the real colors of the pages of the source, the same in both themes. A source without this file shows only the text of each step.

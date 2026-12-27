@@ -13,14 +13,29 @@ files = [
     { name = "FilingSummary.xml", size = 48480, checksum = "bbe3d2dac9c994bfa5323d2a20ccec8431cadf9e3c8478ee85d23854dd10db92" },
 ]
 
+# The colors of the real pages.
+[page]
+paper = "#ffffff"
+text = "#212529"
+bar = "#0c213a"
+on_bar = "#ffffff"
+head = "#0d2239"
+on_head = "#ffffff"
+stripe = "#f2f2f2"
+line = "#dee2e6"
+edge = "#cccccc"
+link = "#005ea2"
+button = "#6c757d"
+on_button = "#ffffff"
+panel = "#f2f2f2"
+
 # The page of the company. The script asks for the same list as data:
 # https://data.sec.gov/submissions/CIK0000320193.json
 [steps.search]
 scene = "list"
-address = "sec.gov/edgar/browse/?CIK=320193"
-tab = "EDGAR"
+browser = { tab = "EDGAR", address = "sec.gov/edgar/browse/?CIK=320193", bar = "EDGAR | Company Search Results" }
 title = "Apple Inc."
-filters = ["All", "Annual & quarterly reports"]
+filters = ["All", "Exclude insider transactions", "Current reports", "Annual & quarterly reports"]
 columns = ["Form type", "Filing date", "Reporting date"]
 all = [
     ["4", "2026-12-23", "2026-12-22"],
@@ -42,8 +57,7 @@ wanted = [
 # The page of the report. The script asks for the same list in the page that ends in "-index-headers.html".
 [steps.page]
 scene = "contents"
-address = "sec.gov/Archives/…/0000320193-26-000026-index.htm"
-tab = "EDGAR"
+browser = { tab = "EDGAR", address = "sec.gov/Archives/…/0000320193-26-000026-index.htm", bar = "Filing Detail" }
 title = "Form 10-K"
 columns = ["Seq", "Document", "Type", "Size"]
 

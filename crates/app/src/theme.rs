@@ -89,7 +89,7 @@ const SCRIM: f32 = 0.45;
 const RULE: f32 = 0.1;
 
 impl Theme {
-    fn light() -> Self {
+    pub fn light() -> Self {
         Self {
             dark: false,
             frame: color(0xEE_EE_F1),

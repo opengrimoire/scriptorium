@@ -20,8 +20,15 @@ use crate::language::{Language, Texts, group_digits, language, size, texts};
 use crate::theme::{Theme, t, theme};
 use crate::ui::{TextStyles, tooltip_card};
 
+mod pages;
+
+use pages::{Contents, Details, Form, Link, List, Palette};
+
 /// The examples of the sources that have one.
-const EXAMPLES: [(&str, &str); 1] = [("sec", include_str!("../../../sources/sec/example.toml"))];
+const EXAMPLES: [(&str, &str); 2] = [
+    ("sec", include_str!("../../../sources/sec/example.toml")),
+    ("cnbv", include_str!("../../../sources/cnbv/example.toml")),
+];
 
 /// Size of the drawing, with its frame.
 const STAGE: (f32, f32) = (420.0, 270.0);
@@ -33,12 +40,6 @@ const INSIDE: (f32, f32) = (STAGE.0 - 2.0 * BEZEL, STAGE.1 - 2.0 * BEZEL);
 const RADIUS: (f32, f32) = (24.0, 16.0);
 /// Largest part of the window that the drawing covers, across and down.
 const PART: (f32, f32) = (0.9, 0.45);
-/// Height of the tabs of a browser.
-const TABS: f32 = 28.0;
-/// Height of its address.
-const ADDRESS: f32 = 32.0;
-/// Where its page starts.
-const PAGE: f32 = TABS + ADDRESS;
 /// Space at the sides of the content.
 const SIDE: f32 = 16.0;
 /// Height of a row of a table.
@@ -75,6 +76,7 @@ const FRAMES: f32 = 60.0;
 #[serde(deny_unknown_fields)]
 struct Example {
     files: Vec<SavedFile>,
+    page: Palette,
     steps: HashMap<StepKind, Scene>,
 }
 
@@ -92,45 +94,31 @@ struct SavedFile {
 #[serde(tag = "scene", rename_all = "snake_case")]
 enum Scene {
     List(List),
+    Form(Form),
+    Link(Link),
     Contents(Contents),
+    Details(Details),
     Download(Download),
     Save(Save),
     Read(Read),
     Check(Check),
 }
 
-/// A page with all the reports of a company, where a filter leaves only some of them.
-#[derive(Debug, Deserialize)]
-struct List {
-    address: String,
-    tab: String,
-    title: String,
-    filters: [String; 2],
-    columns: [String; 3],
-    all: Vec<[String; 3]>,
-    wanted: Vec<[String; 3]>,
-}
-
-/// A page with the files of a report, where the script finds the ones that it needs.
-#[derive(Debug, Deserialize)]
-struct Contents {
-    address: String,
-    tab: String,
-    title: String,
-    columns: [String; 4],
-    tables: Vec<Table>,
-}
-
-#[derive(Debug, Deserialize)]
-struct Table {
-    name: String,
-    rows: Vec<[String; 4]>,
-}
-
 /// The files come from the server, one after another.
 #[derive(Debug, Deserialize)]
 struct Download {
     server: String,
+    /// What the last file has inside.
+    inside: Option<Inside>,
+}
+
+/// The file inside a ZIP, with some of its lines.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Inside {
+    name: String,
+    size: u64,
+    lines: Vec<String>,
 }
 
 /// The folder with the files and their checksums.
@@ -138,6 +126,9 @@ struct Download {
 struct Save {
     folder: String,
     record: String,
+    /// The first bytes of the only file, in rows. The checksum comes from the whole file.
+    #[serde(default)]
+    bytes: Vec<String>,
 }
 
 /// A number of the document becomes a row of data.
@@ -202,15 +193,13 @@ impl StepScene {
     /// How long it takes until nothing moves.
     fn length(self) -> f32 {
         match self.scene {
-            Scene::List(list) => list.lit(list.wanted.len()),
-            Scene::Contents(_) => Contents::FOUND + APPEAR,
-            Scene::Download(_) => {
-                Download::starts(self.example.files.len()) - Download::EACH
-                    + Download::ASK
-                    + Download::COME
-                    + APPEAR
-            }
-            Scene::Save(_) => Save::starts(self.example.files.len()) + APPEAR,
+            Scene::List(list) => list.length(),
+            Scene::Form(_) => Form::LENGTH,
+            Scene::Link(_) => Link::LENGTH,
+            Scene::Contents(_) => Contents::LENGTH,
+            Scene::Details(_) => Details::LENGTH,
+            Scene::Download(download) => download.length(self.example.files.len()),
+            Scene::Save(save) => save.starts(self.example.files.len()) + APPEAR,
             Scene::Read(_) => Read::starts(Read::FIELDS),
             Scene::Check(check) => check.summed() + 2.0 * APPEAR,
         }
@@ -231,12 +220,16 @@ impl StepScene {
 
     fn draw(self, now: f32, pen: Pen) -> Vec<AnyElement> {
         let files = &self.example.files;
+        let page = &self.example.page;
         match self.scene {
-            Scene::List(list) => list.draw(now, pen),
-            Scene::Contents(contents) => contents.draw(files, now, pen),
+            Scene::List(list) => list.draw(page, now, pen),
+            Scene::Form(form) => form.draw(page, now, pen),
+            Scene::Link(link) => link.draw(page, now, pen),
+            Scene::Contents(contents) => contents.draw(files, page, now, pen),
+            Scene::Details(details) => details.draw(page, now, pen),
             Scene::Download(download) => download.draw(files, now, pen),
             Scene::Save(save) => save.draw(files, now, pen),
-            Scene::Read(read) => read.draw(now, pen),
+            Scene::Read(read) => read.draw(page, now, pen),
             Scene::Check(check) => check.draw(now, pen),
         }
     }
@@ -404,6 +397,7 @@ impl Pen {
         self.at(x, y, width, LINE)
             .text_size(self.px(SMALL))
             .line_height(self.px(LINE))
+            .text_color(self.colors.text)
             .truncate()
             .numbers()
             .child(text.into())
@@ -439,52 +433,6 @@ impl Pen {
         self.at(x, y, width, 1.0)
             .bg(self.colors.rule)
             .into_any_element()
-    }
-
-    /// The window of a browser, without its page.
-    fn browser(self, tab: &str, address: &str) -> Vec<AnyElement> {
-        let colors = self.colors;
-        let quiet = colors.text_2;
-        let dots = (0..3).map(|index| {
-            self.at(INSIDE.0 - 46.0 + 12.0 * nth(index), 10.0, 8.0, 8.0)
-                .rounded_full()
-                .bg(colors.text.opacity(0.15))
-                .into_any_element()
-        });
-        let middle = TABS + ADDRESS / 2.0;
-        let mut parts = vec![
-            self.at(0.0, 0.0, INSIDE.0, TABS)
-                .rounded_t(self.px(RADIUS.1))
-                .bg(colors.text.opacity(0.05))
-                .into_any_element(),
-            self.at(10.0, 4.0, 124.0, TABS - 4.0)
-                .rounded_t(self.px(8.0))
-                .bg(colors.surface)
-                .into_any_element(),
-            self.text(20.0, 7.0, 104.0, tab.to_owned())
-                .into_any_element(),
-            self.icon(Icon::Plus, 140.0, 9.0, 12.0, quiet),
-            self.icon(Icon::ArrowLeft, 10.0, middle - 6.0, 12.0, quiet),
-            self.icon(
-                Icon::ArrowRight,
-                30.0,
-                middle - 6.0,
-                12.0,
-                quiet.opacity(0.5),
-            ),
-            self.icon(Icon::Reload, 50.0, middle - 5.5, 11.0, quiet),
-            self.at(69.0, middle - 10.0, INSIDE.0 - 99.0, 20.0)
-                .rounded_full()
-                .bg(colors.text.opacity(0.06))
-                .into_any_element(),
-            self.text(79.0, middle - 9.0, INSIDE.0 - 119.0, address.to_owned())
-                .text_color(quiet)
-                .into_any_element(),
-            self.icon(Icon::Menu, INSIDE.0 - 22.0, middle - 6.0, 12.0, quiet),
-            self.rule(0.0, PAGE - 1.0, INSIDE.0),
-        ];
-        parts.extend(dots);
-        parts
     }
 
     /// The pointer of the mouse at one moment.
@@ -560,197 +508,35 @@ struct Stop {
     hand: bool,
 }
 
-impl List {
-    /// Where the columns start.
-    const COLUMNS: [f32; 3] = [SIDE, 130.0, 250.0];
-    /// Where each filter starts, and its width.
-    const FILTERS: [(f32, f32); 2] = [(SIDE, 36.0), (SIDE + 42.0, 158.0)];
-    const FILTERS_TOP: f32 = PAGE + 34.0;
-    const TABLE_TOP: f32 = PAGE + 62.0;
-    /// When the pointer arrives at the filter.
-    const ARRIVE: f32 = 1100.0;
-    /// When the filter works.
-    const PRESSED: f32 = Self::ARRIVE + REST + PRESS;
-    /// When the first row lights up.
-    const LIGHT: f32 = Self::PRESSED + 600.0;
-    /// Between two rows.
-    const EACH: f32 = 180.0;
-
-    /// When some rows are lit.
-    fn lit(&self, rows: usize) -> f32 {
-        Self::LIGHT + Self::EACH * nth(rows.min(self.wanted.len())) + APPEAR
-    }
-
-    fn draw(&self, now: f32, pen: Pen) -> Vec<AnyElement> {
-        let colors = pen.colors;
-        let mut parts = pen.browser(&self.tab, &self.address);
-        parts.push(
-            pen.text(SIDE, PAGE + 10.0, 300.0, self.title.clone())
-                .text_size(pen.px(LARGE))
-                .font_weight(FontWeight::SEMIBOLD)
-                .into_any_element(),
-        );
-        let filtered = now >= Self::PRESSED;
-        for (index, (name, (x, width))) in self.filters.iter().zip(Self::FILTERS).enumerate() {
-            let chosen = (index == 1) == filtered;
-            parts.push(
-                pen.at(x, Self::FILTERS_TOP, width, 20.0)
-                    .rounded(pen.px(4.0))
-                    .bg(if chosen {
-                        colors.accent
-                    } else {
-                        colors.text.opacity(0.06)
-                    })
-                    .into_any_element(),
-            );
-            parts.push(
-                pen.text(x, Self::FILTERS_TOP + 1.0, width, name.clone())
-                    .text_center()
-                    .text_color(if chosen {
-                        colors.on_accent
-                    } else {
-                        colors.text
-                    })
-                    .into_any_element(),
-            );
-        }
-        for (name, x) in self.columns.iter().zip(Self::COLUMNS) {
-            parts.push(
-                pen.text(x, Self::TABLE_TOP, 110.0, name.clone())
-                    .text_color(colors.text_2)
-                    .into_any_element(),
-            );
-        }
-        parts.push(pen.rule(SIDE, Self::TABLE_TOP + LINE, INSIDE.0 - 2.0 * SIDE));
-        let (rows, shown) = if filtered {
-            (&self.wanted, appear(now, Self::PRESSED))
-        } else {
-            (&self.all, 1.0)
-        };
-        for (index, row) in rows.iter().enumerate() {
-            let y = Self::TABLE_TOP + LINE + 2.0 + LINE * nth(index);
-            if filtered {
-                let lit = appear(now, Self::LIGHT + Self::EACH * nth(index));
-                parts.push(pen.light(SIDE - 6.0, y, INSIDE.0 - 2.0 * SIDE + 12.0, lit));
-                parts.push(pen.right(INSIDE.0 - SIDE - 12.0, y, lit));
-            }
-            for (cell, x) in row.iter().zip(Self::COLUMNS) {
-                parts.push(
-                    pen.text(x, y, 110.0, cell.clone())
-                        .opacity(shown)
-                        .into_any_element(),
-                );
-            }
-        }
-        let filter = Self::FILTERS[1];
-        let stops = [
-            Stop {
-                at: (300.0, PAGE + 130.0),
-                arrive: 0.0,
-                press: None,
-                hand: false,
-            },
-            Stop {
-                at: (filter.0 + filter.1 * 0.93, Self::FILTERS_TOP + 11.0),
-                arrive: Self::ARRIVE,
-                press: Some(Self::ARRIVE + REST),
-                hand: true,
-            },
-        ];
-        parts.extend(pen.pointer(&stops, now));
-        parts
-    }
-}
-
-impl Contents {
-    /// Where the columns start.
-    const COLUMNS: [f32; 4] = [SIDE, SIDE + 34.0, 236.0, 312.0];
-    const WIDTHS: [f32; 4] = [30.0, 180.0, 72.0, 60.0];
-    const TABLE_TOP: f32 = PAGE + 36.0;
-    /// When the first table shows what the script needs.
-    const FIRST: f32 = 700.0;
-    /// When the page moves, and when it stops.
-    const SCROLL: (f32, f32) = (1500.0, 3100.0);
-    /// When the last table shows what the script needs.
-    const FOUND: f32 = Self::SCROLL.1 + 1200.0;
-
-    /// The lines over the last table. A table has its name, its columns and its rows.
-    fn lines_over(&self) -> usize {
-        let over = self.tables.iter().rev().skip(1);
-        over.map(|table| table.rows.len() + 2).sum()
-    }
-
-    fn draw(&self, files: &[SavedFile], now: f32, pen: Pen) -> Vec<AnyElement> {
-        let colors = pen.colors;
-        let mut parts = pen.browser(&self.tab, &self.address);
-        parts.push(
-            pen.text(SIDE, PAGE + 10.0, 300.0, self.title.clone())
-                .text_size(pen.px(LARGE))
-                .font_weight(FontWeight::SEMIBOLD)
-                .into_any_element(),
-        );
-        let space = INSIDE.1 - Self::TABLE_TOP;
-        let farthest = LINE * nth(self.lines_over());
-        let scrolled = farthest * ease(span(now, Self::SCROLL.0, Self::SCROLL.1));
-        let needed = |name: &str| files.iter().any(|file| file.name == name);
-        let in_last: Vec<_> = self
-            .tables
-            .iter()
-            .skip(1)
-            .flat_map(|table| &table.rows)
-            .map(|row| row[1].as_str())
-            .filter(|name| needed(name))
-            .collect();
-        let each = (Self::FOUND - Self::SCROLL.1) / nth(in_last.len().max(1));
-        let mut lines = Vec::new();
-        let mut y = -scrolled;
-        for table in &self.tables {
-            lines.push(
-                pen.text(SIDE, y, 300.0, table.name.clone())
-                    .text_size(pen.px(USUAL))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .into_any_element(),
-            );
-            lines.extend(Self::row(&self.columns, y + LINE, pen, colors.text_2));
-            lines.push(pen.rule(SIDE, y + 2.0 * LINE, INSIDE.0 - 2.0 * SIDE));
-            y += 2.0 * LINE;
-            for row in &table.rows {
-                if needed(&row[1]) {
-                    let place = in_last.iter().position(|name| *name == row[1]);
-                    let from =
-                        place.map_or(Self::FIRST, |place| Self::SCROLL.1 + each * nth(place));
-                    let lit = appear(now, from);
-                    lines.push(pen.light(SIDE - 6.0, y, INSIDE.0 - 2.0 * SIDE + 12.0, lit));
-                    lines.push(pen.right(INSIDE.0 - SIDE - 12.0, y, lit));
-                }
-                lines.extend(Self::row(row, y, pen, colors.text));
-                y += LINE;
-            }
-        }
-        parts.push(
-            pen.at(0.0, Self::TABLE_TOP, INSIDE.0, space)
-                .overflow_hidden()
-                .children(lines)
-                .into_any_element(),
-        );
-        let stops = [Stop {
-            at: (214.0, PAGE + 120.0),
+impl Stop {
+    /// The place where the pointer is at the start.
+    fn rest(at: (f32, f32)) -> Self {
+        Self {
+            at,
             arrive: 0.0,
             press: None,
             hand: false,
-        }];
-        parts.extend(pen.pointer(&stops, now));
-        parts
+        }
     }
 
-    fn row(cells: &[String; 4], y: f32, pen: Pen, color: Hsla) -> impl Iterator<Item = AnyElement> {
-        let cells = cells.iter().zip(Self::COLUMNS).zip(Self::WIDTHS);
-        cells.enumerate().map(move |(index, ((cell, x), width))| {
-            let text = pen.text(x, y, width, cell.clone()).text_color(color);
-            // Sizes line up at the right.
-            let text = if index == 3 { text.text_right() } else { text };
-            text.into_any_element()
-        })
+    /// Something that the pointer presses after a rest.
+    fn press(at: (f32, f32), arrive: f32) -> Self {
+        Self {
+            at,
+            arrive,
+            press: Some(arrive + REST),
+            hand: true,
+        }
+    }
+
+    /// A field where the person writes.
+    fn write(at: (f32, f32), arrive: f32) -> Self {
+        Self {
+            at,
+            arrive,
+            press: Some(arrive),
+            hand: false,
+        }
     }
 }
 
@@ -768,6 +554,57 @@ impl Download {
     /// When the request of a file goes out.
     fn starts(file: usize) -> f32 {
         300.0 + Self::EACH * nth(file)
+    }
+
+    /// When all the files are here.
+    fn came(files: usize) -> f32 {
+        Self::starts(files) - Self::EACH + Self::ASK + Self::COME + APPEAR
+    }
+
+    /// When a line of the file inside shows.
+    fn shows(files: usize, line: usize) -> f32 {
+        Self::came(files) + 800.0 + 350.0 * nth(line)
+    }
+
+    /// When everything shows.
+    fn length(&self, files: usize) -> f32 {
+        self.inside.as_ref().map_or(Self::came(files), |inside| {
+            Self::shows(files, inside.lines.len()) + APPEAR
+        })
+    }
+
+    /// The file inside the last one, and some of its lines.
+    fn open(inside: &Inside, files: usize, now: f32, pen: Pen) -> Vec<AnyElement> {
+        let colors = pen.colors;
+        let y = Self::ROWS_TOP + Self::ROW * nth(files);
+        let shown = appear(now, Self::came(files) + 300.0);
+        let color = colors.text.opacity(shown);
+        let top = y + Self::ROW + 6.0;
+        let height = LINE * nth(inside.lines.len()) + 12.0;
+        let mut parts = vec![
+            pen.icon(Icon::Page, SIDE + 20.0, y + 3.0, 12.0, color),
+            pen.text(SIDE + 40.0, y, 210.0, inside.name.clone())
+                .text_color(color)
+                .into_any_element(),
+            pen.text(280.0, y, 80.0, size(inside.size))
+                .text_right()
+                .text_color(color)
+                .into_any_element(),
+            pen.at(SIDE + 20.0, top, INSIDE.0 - 2.0 * SIDE - 20.0, height)
+                .rounded(pen.px(8.0))
+                .bg(colors.text.opacity(0.05 * shown))
+                .into_any_element(),
+        ];
+        for (index, line) in inside.lines.iter().enumerate() {
+            let y = top + 6.0 + LINE * nth(index);
+            let shown = appear(now, Self::shows(files, index));
+            parts.push(
+                pen.text(SIDE + 30.0, y, 330.0, line.clone())
+                    .opacity(shown)
+                    .into_any_element(),
+            );
+        }
+        parts
     }
 
     fn draw(&self, files: &[SavedFile], now: f32, pen: Pen) -> Vec<AnyElement> {
@@ -843,6 +680,9 @@ impl Download {
             );
             parts.push(pen.right(INSIDE.0 - SIDE - 12.0, y, here));
         }
+        if let Some(inside) = &self.inside {
+            parts.extend(Self::open(inside, files.len(), now, pen));
+        }
         parts
     }
 }
@@ -854,13 +694,45 @@ impl Save {
     const CHECKSUM: f32 = 214.0;
     /// Characters of a checksum that have space.
     const SHOWN: usize = 20;
-    /// How long the program reads a file, and when it goes to the next one.
+    /// How long the program reads a file, and a row of its bytes when they show.
     const TAKES: f32 = 420.0;
-    const EACH: f32 = 520.0;
+    const ROW_TAKES: f32 = 700.0;
+    /// Width of a byte.
+    const BYTE: f32 = 23.0;
+
+    /// How long the program reads one file.
+    fn takes(&self) -> f32 {
+        Self::TAKES.max(Self::ROW_TAKES * nth(self.bytes.len()))
+    }
 
     /// When the program starts to read a file.
-    fn starts(file: usize) -> f32 {
-        300.0 + Self::EACH * nth(file)
+    fn starts(&self, file: usize) -> f32 {
+        300.0 + (self.takes() + 100.0) * nth(file)
+    }
+
+    /// The bytes of the file. The ones that the program already read are lit.
+    fn content(&self, top: f32, read: f32, pen: Pen) -> Vec<AnyElement> {
+        let mut parts = Vec::new();
+        for (index, row) in self.bytes.iter().enumerate() {
+            let y = top + LINE * nth(index);
+            let bytes: Vec<_> = row.split(' ').collect();
+            let width = Self::BYTE * nth(bytes.len());
+            let part = (read * nth(self.bytes.len()) - nth(index)).clamp(0.0, 1.0);
+            parts.push(pen.light(SIDE, y, width * part, 1.0));
+            parts.extend(bytes.into_iter().enumerate().map(|(index, byte)| {
+                let x = SIDE + Self::BYTE * nth(index);
+                pen.text(x, y, Self::BYTE, byte.to_owned())
+                    .text_center()
+                    .into_any_element()
+            }));
+        }
+        let end = top + LINE * nth(self.bytes.len());
+        parts.push(
+            pen.text(SIDE, end, Self::BYTE, "…")
+                .text_center()
+                .into_any_element(),
+        );
+        parts
     }
 
     fn draw(&self, files: &[SavedFile], now: f32, pen: Pen) -> Vec<AnyElement> {
@@ -884,8 +756,8 @@ impl Save {
         ];
         for (index, file) in files.iter().enumerate() {
             let y = Self::ROWS_TOP + Self::ROW * nth(index);
-            let from = Self::starts(index);
-            let read = span(now, from, from + Self::TAKES);
+            let from = self.starts(index);
+            let read = span(now, from, from + self.takes());
             let going = read > 0.0 && read < 1.0;
             if going {
                 let width = Self::CHECKSUM - SIDE - 14.0;
@@ -908,11 +780,17 @@ impl Save {
                     .text_color(colors.text_2)
                     .into_any_element(),
             );
-            let done = appear(now, from + Self::TAKES);
+            let done = appear(now, from + self.takes());
             parts.push(pen.right(INSIDE.0 - SIDE - 12.0, y, done));
         }
-        let y = Self::ROWS_TOP + Self::ROW * nth(files.len());
-        let written = appear(now, Self::starts(files.len()));
+        let mut y = Self::ROWS_TOP + Self::ROW * nth(files.len());
+        if !self.bytes.is_empty() {
+            let from = self.starts(0);
+            let read = span(now, from, from + self.takes());
+            parts.extend(self.content(y + 8.0, read, pen));
+            y += LINE * nth(self.bytes.len() + 1) + 16.0;
+        }
+        let written = appear(now, self.starts(files.len()));
         parts.push(pen.light(SIDE - 6.0, y, INSIDE.0 - 2.0 * SIDE + 12.0, written));
         parts.push(pen.icon(
             Icon::Runs,
@@ -953,29 +831,47 @@ impl Read {
         Self::MOVE.1 + 600.0 + Self::EACH * nth(field)
     }
 
-    fn draw(&self, now: f32, pen: Pen) -> Vec<AnyElement> {
+    fn draw(&self, page: &Palette, now: f32, pen: Pen) -> Vec<AnyElement> {
         let colors = pen.colors;
+        // The document keeps its colors in both themes.
+        let paper = pen.on(page);
         let mut parts = vec![
-            pen.text(SIDE, 10.0, 280.0, self.title.clone())
+            pen.at(0.0, 0.0, INSIDE.0, Self::FIELDS_TOP - 14.0)
+                .rounded_t(pen.px(RADIUS.1))
+                .bg(page.paper)
+                .into_any_element(),
+            paper
+                .text(SIDE, 10.0, 280.0, self.title.clone())
                 .text_size(pen.px(USUAL))
                 .font_weight(FontWeight::SEMIBOLD)
                 .into_any_element(),
-            pen.text(Self::NUMBERS - 100.0, 10.0, 100.0, self.scale_note.clone())
+            paper
+                .text(Self::NUMBERS - 100.0, 10.0, 100.0, self.scale_note.clone())
                 .text_right()
-                .text_color(colors.text_2)
                 .into_any_element(),
         ];
         let last = self.rows.len().saturating_sub(1);
         let last_y = Self::ROWS_TOP + LINE * nth(last);
-        parts.push(pen.rule(SIDE, last_y, INSIDE.0 - 2.0 * SIDE));
         let lit = appear(now, Self::LIGHT);
         let number_x = Self::NUMBERS - Self::NUMBER;
-        parts.push(pen.light(number_x, last_y + 1.0, Self::NUMBER + 5.0, lit));
         for (index, [label, number]) in self.rows.iter().enumerate() {
             let y = Self::ROWS_TOP + LINE * nth(index) + f32::from(u8::from(index == last));
+            if index % 2 == 0 {
+                parts.push(
+                    pen.at(SIDE - 6.0, y, INSIDE.0 - 2.0 * SIDE + 12.0, LINE)
+                        .bg(page.stripe)
+                        .into_any_element(),
+                );
+            }
+            if index == last {
+                let line = paper.at(number_x - 8.0, last_y, Self::NUMBER + 13.0, 1.0);
+                parts.push(line.bg(page.text).into_any_element());
+                parts.push(paper.light(number_x, last_y + 1.0, Self::NUMBER + 5.0, lit));
+            }
             let line = [
-                pen.text(SIDE, y, 200.0, label.clone()),
-                pen.text(Self::NUMBERS - 100.0, y, 100.0, number.clone())
+                paper.text(SIDE, y, 200.0, label.clone()),
+                paper
+                    .text(Self::NUMBERS - 100.0, y, 100.0, number.clone())
                     .text_right(),
             ];
             parts.extend(line.map(|text| {
@@ -1004,12 +900,16 @@ impl Read {
         if travel > 0.0 {
             let x = between(number_x, SIDE - 5.0, travel);
             let y = between(last_y + 1.0, Self::FIELDS_TOP + 7.0, travel);
-            parts.push(pen.light(x, y, Self::NUMBER + 5.0, 1.0));
-            parts.push(
-                pen.text(x + 5.0, y, Self::NUMBER, number.clone())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .into_any_element(),
-            );
+            // It leaves with the colors of the document and arrives with ours.
+            for (pen, shown) in [(paper, 1.0), (pen, travel)] {
+                parts.push(pen.light(x, y, Self::NUMBER + 5.0, shown));
+                parts.push(
+                    pen.text(x + 5.0, y, Self::NUMBER, number.clone())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .opacity(shown)
+                        .into_any_element(),
+                );
+            }
         }
         parts
     }
@@ -1240,8 +1140,8 @@ impl Check {
 mod tests {
     use super::*;
 
-    /// The steps of the SEC, in the file that the collector reads.
-    fn steps() -> Vec<StepKind> {
+    /// The sources with an example, and their steps in the file that the collector reads.
+    fn steps() -> Vec<(&'static str, StepKind)> {
         #[derive(Deserialize)]
         struct Source {
             pipeline: Steps,
@@ -1254,24 +1154,34 @@ mod tests {
         struct Step {
             kind: StepKind,
         }
-        let text = include_str!("../../../sources/sec/source.toml");
-        let source: Source = toml::from_str(text).unwrap();
-        source.pipeline.steps.iter().map(|step| step.kind).collect()
+        let sources = [
+            ("sec", include_str!("../../../sources/sec/source.toml")),
+            ("cnbv", include_str!("../../../sources/cnbv/source.toml")),
+        ];
+        let steps = sources.into_iter().flat_map(|(id, text)| {
+            let source: Source = toml::from_str(text).unwrap();
+            source
+                .pipeline
+                .steps
+                .into_iter()
+                .map(move |step| (id, step.kind))
+        });
+        steps.collect()
     }
 
     #[test]
-    fn every_step_of_the_sec_has_a_scene() {
-        for kind in steps() {
-            assert!(scene_of("sec", kind).is_some(), "{kind:?}");
+    fn every_step_has_a_scene() {
+        for (source, kind) in steps() {
+            assert!(scene_of(source, kind).is_some(), "{source} {kind:?}");
         }
-        assert!(scene_of("cnbv", StepKind::Search).is_none());
+        assert!(scene_of("practice", StepKind::Search).is_none());
         assert_eq!(READ.len(), EXAMPLES.len());
     }
 
     #[test]
     fn a_scene_starts_ends_and_goes_away() {
-        for kind in steps() {
-            let scene = scene_of("sec", kind).unwrap();
+        for (source, kind) in steps() {
+            let scene = scene_of(source, kind).unwrap();
             assert_eq!(scene.moment(0.0), (0.0, 0.0));
             assert_eq!(scene.moment(START_DELAY / scene.round()).1, 1.0);
             let held = START_DELAY + scene.length() + END_HOLD / 2.0;
@@ -1281,7 +1191,50 @@ mod tests {
     }
 
     #[test]
-    fn the_example_agrees_with_itself() {
+    fn the_steps_of_cnbv_follow_the_same_report() {
+        let example = &READ["cnbv"];
+        let [
+            Scene::Form(form),
+            Scene::Link(link),
+            Scene::Details(details),
+        ] = [StepKind::Search, StepKind::Link, StepKind::Page].map(|kind| &example.steps[&kind])
+        else {
+            panic!("the steps look at pages");
+        };
+        let subject = &form.found.rows[form.found.wanted][2];
+        assert_eq!(subject, &link.found.rows[link.found.wanted][2]);
+        for part in &details.parts {
+            assert!(part.wanted < part.rows.len());
+            assert!(part.rows.iter().any(|[_, content]| content == subject));
+        }
+        // A ZIP starts with these letters, and its first name is the one of the file inside.
+        let Scene::Save(save) = &example.steps[&StepKind::Save] else {
+            panic!("the step saves");
+        };
+        let Scene::Download(Download {
+            inside: Some(inside),
+            ..
+        }) = &example.steps[&StepKind::File]
+        else {
+            panic!("the step downloads a file with another inside");
+        };
+        let bytes: Vec<_> = save
+            .bytes
+            .iter()
+            .flat_map(|row| row.split(' '))
+            .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+            .collect();
+        assert!(bytes.starts_with(b"PK"));
+        assert!(
+            bytes
+                .windows(inside.name.len())
+                .any(|part| part == inside.name.as_bytes())
+        );
+        assert!(example.files.iter().all(|file| file.checksum.len() == 64));
+    }
+
+    #[test]
+    fn the_numbers_of_the_sec_agree() {
         let example = &READ["sec"];
         let Scene::Read(read) = &example.steps[&StepKind::Read] else {
             panic!("the step reads");

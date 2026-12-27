@@ -1,0 +1,118 @@
+# What each step of CNBV does, with one real report: the third quarter of 2026 of WALMEX. The app draws these values
+# in the tooltip of the step. All of them come from the public pages of CNBV, as they were on December 27, 2026.
+
+# The file that the script downloads. The page gives it another name: "ifrsxbrl_WALMEX_2026-3.zip".
+files = [
+    { name = "477391.zip", size = 518960, checksum = "c08c3d5d53b6163672ac9464db6d6fb42681661f0676a90cf1bb3d4a8a36a08d" },
+]
+
+# The colors of the real pages.
+[page]
+paper = "#ffffff"
+text = "#000000"
+bar = "#737373"
+on_bar = "#ffffff"
+head = "#dcdcdc"
+on_head = "#000000"
+stripe = "#fafafa"
+line = "#2f9194"
+edge = "#cccccc"
+link = "#5555ff"
+button = "#e4e4e4"
+on_button = "#000000"
+panel = "#f5f5f5"
+
+# The dates of the table also have an hour, which has no space here.
+[steps.search]
+scene = "form"
+browser = { tab = "STIV Consultas Externas", address = "stivconsultasexternas.cnbv.gob.mx", bar = "Consulta Pública de Información" }
+fields = [
+    ["Emisora", "[WALMEX] Wal-Mart de México, S.A.B. de C.V."],
+    ["Tipo de Información", "Información Trimestral"],
+    ["Desde", "01/01/2026"],
+    ["Hasta", "31/12/2026"],
+]
+button = "BUSCAR"
+
+[steps.search.found]
+columns = ["Fecha", "Emisora", "Asunto"]
+wanted = 2
+rows = [
+    ["27/10/2026", "WALMEX", "Instrumentos Financieros Derivados WALMEX 3T26"],
+    ["27/10/2026", "WALMEX", "Constancia trimestral WALMEX 3T26"],
+    ["27/10/2026", "WALMEX", "Información Financiera Trimestral WALMEX 3T26"],
+    ["22/07/2026", "WALMEX", "Instrumentos financieros Q2 2026"],
+]
+
+[steps.link]
+scene = "link"
+browser = { tab = "STIV Consultas Externas", address = "stivconsultasexternas.cnbv.gob.mx", bar = "Consulta Pública de Información" }
+window = "Detalles"
+address = "/Detalle.aspx?enc=%2fmjyRwJTv6rs7RIFixgsuQ%3d%3d"
+
+[steps.link.found]
+columns = ["Fecha", "Emisora", "Asunto"]
+wanted = 2
+rows = [
+    ["27/10/2026", "WALMEX", "Instrumentos Financieros Derivados WALMEX 3T26"],
+    ["27/10/2026", "WALMEX", "Constancia trimestral WALMEX 3T26"],
+    ["27/10/2026", "WALMEX", "Información Financiera Trimestral WALMEX 3T26"],
+    ["22/07/2026", "WALMEX", "Instrumentos financieros Q2 2026"],
+    ["22/07/2026", "WALMEX", "Constancia suscrita Q2 2026"],
+    ["22/07/2026", "WALMEX", "Informaciín financiera 2Q 2026"],
+    ["28/04/2026", "WALMEX", "Información instrumentos Financieros Derivados Q1 WALMEX"],
+    ["28/04/2026", "WALMEX", "Constancia suscrita Q1 WALMEX"],
+]
+
+[steps.page]
+scene = "details"
+browser = { tab = "STIV Consultas Externas", address = "stivconsultasexternas.cnbv.gob.mx/Detalle.aspx?enc=%2fmjyRwJTv6rs7RIFixgsuQ%3d%3d", bar = "Consulta Pública de Información" }
+
+[[steps.page.parts]]
+name = "Encabezado del envío"
+wanted = 1
+rows = [
+    ["Emisora:", "[WALMEX ]Wal-Mart de México, S.A.B. de C.V."],
+    ["Documento:", "Información Financiera Trimestral XBRL"],
+    ["Tipo de Información:", "Información Trimestral"],
+    ["Periodicidad:", "Información Trimestral"],
+    ["Fecha de recepción en la CNBV:", "27/10/2026 03:17:00 p. m."],
+    ["Asunto:", "Información Financiera Trimestral WALMEX 3T26"],
+]
+
+[[steps.page.parts]]
+name = "Detalles del envío"
+wanted = 2
+link = true
+rows = [
+    ["Fecha de recepción:", "27/10/2026 12:00:00 a. m."],
+    ["Asunto :", "Información Financiera Trimestral WALMEX 3T26"],
+    ["Archivo adjunto:", "ifrsxbrl_WALMEX_2026-3.zip"],
+]
+
+# Some lines of the file inside the ZIP. A "…" replaces the marks that are too long.
+[steps.file]
+scene = "download"
+server = "cnbv.gob.mx"
+
+[steps.file.inside]
+name = "ifrsxbrl_WALMEX_2026-3.xbrl"
+size = 2049528
+lines = [
+    "<xbrli:identifier …>WALMEX</xbrli:identifier>",
+    "<xbrli:startDate>2026-07-01</xbrli:startDate>",
+    "<xbrli:endDate>2026-09-30</xbrli:endDate>",
+    "<ifrs-full:Revenue …>248828309000</ifrs-full:Revenue>",
+]
+
+# The first bytes of the ZIP.
+[steps.save]
+scene = "save"
+folder = "cnbv / WALMEX / 2026-Q3"
+record = "records.db"
+bytes = [
+    "50 4b 03 04 14 00 00 00 08 00 40 67 5b 5d 72 7f",
+    "67 a6 98 ea 07 00 f8 45 1f 00 1b 00 00 00 69 66",
+    "72 73 78 62 72 6c 5f 57 41 4c 4d 45 58 5f 32 30",
+    "32 36 2d 33 2e 78 62 72 6c ec bd 5d 93 5d b7 91",
+]
