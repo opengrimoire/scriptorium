@@ -227,6 +227,11 @@ pub enum Event {
         /// SHA-256 of the file.
         checksum: String,
     },
+    /// The source has another document in this place, so there is nothing to save.
+    Skipped {
+        /// What the source calls the document.
+        kind: String,
+    },
     /// The run waits for a person.
     ReviewAsked,
     /// A person accepted the report.

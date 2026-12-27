@@ -83,6 +83,8 @@ pub struct Reaction {
     pub content: Vec<u8>,
     /// What is wrong, if something is.
     pub problem: Option<Problem>,
+    /// What the source calls the document, if it is not a report that the script gets. The run goes on without it.
+    pub other: Option<String>,
 }
 
 /// Why a run must stop.
@@ -141,6 +143,8 @@ impl World for RealWorld {
 enum Halt {
     /// The run stops, and the records say why.
     Stop(Problem),
+    /// The document is not a report, so the run goes on with the next one.
+    Skip,
     /// Nothing more can happen.
     NoPower,
 }
@@ -207,7 +211,8 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
                     detail: (!problem.detail.is_empty()).then_some(problem.detail),
                 },
             ),
-            Err(Halt::NoPower) => return Ok(()),
+            // Only a step of a report can skip, and the run goes on after it.
+            Err(Halt::NoPower | Halt::Skip) => return Ok(()),
         };
         self.records
             .note(self.run, self.world.now(), None, &state, Some(&event))
@@ -221,9 +226,13 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
             for (done, job) in group.jobs.iter().enumerate() {
                 self.make_ready(group, searched, group.jobs.len() - done)?;
                 searched = true;
-                self.report(group, job)?;
+                let is_here = match self.report(group, job) {
+                    Ok(()) => true,
+                    Err(Halt::Skip) => false,
+                    Err(halt) => return Err(halt),
+                };
                 left = left.saturating_sub(1);
-                if prepared.plan.order.review && left > 0 {
+                if is_here && prepared.plan.order.review && left > 0 {
                     self.review(&job.target)?;
                 }
             }
@@ -373,6 +382,12 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
         }
         if let Some(problem) = reaction.problem.take() {
             return Err(Halt::Stop(self.keep(problem, &address, &reaction)));
+        }
+        if let (Some(kind), Some(job)) = (reaction.other.take(), call.job) {
+            self.records
+                .add_other(self.run, definition.id, job, kind, self.world.now())?;
+            self.power()?;
+            return Err(Halt::Skip);
         }
         let listed = self.script.listed();
         if !listed.is_empty() {

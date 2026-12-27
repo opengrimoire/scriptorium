@@ -39,6 +39,11 @@ const FORM: &str = "ctl00$DefaultPlaceholder$";
 const FINANCIAL: &str = "4";
 /// Kind of report that this script gets, in the words of its page.
 const KIND: &str = "Financiera Trimestral XBRL";
+/// Labels around the kind of a document, in its page.
+const KIND_START: &str = "Documento:";
+const KIND_END: &str = "Tipo de Información:";
+/// Longest name of a kind, in bytes.
+const LONGEST_KIND: usize = 200;
 /// Button of the page of a report that sends the file.
 const DOWNLOAD: &str = "DataViewContenido$DescargaArchivo";
 /// Start of the address of a report.
@@ -240,7 +245,16 @@ impl CnbvScript {
     }
 
     fn open_report(&mut self, address: &str) -> Reaction {
-        let (reaction, form) = Self::read(self.send(address, None), |page| {
+        let reaction = self.send(address, None);
+        if reaction.problem.is_none()
+            && let Some(kind) = other_kind(&String::from_utf8_lossy(&reaction.content))
+        {
+            return Reaction {
+                other: Some(kind),
+                ..reaction
+            };
+        }
+        let (reaction, form) = Self::read(reaction, |page| {
             if !words(page).contains(KIND) {
                 return Err("it is not a quarterly report in XBRL".to_owned());
             }
@@ -411,6 +425,18 @@ fn rows(page: &str) -> Vec<Row> {
             })
         })
         .collect()
+}
+
+/// Returns what the page of a document says that it is, if it is not a report in XBRL. A company sometimes sends its
+/// press release or a certificate with the title of its report.
+fn other_kind(page: &str) -> Option<String> {
+    let text = words(page);
+    let (_, rest) = text.split_once(KIND_START)?;
+    let (kind, _) = rest.split_once(KIND_END)?;
+    let kind = kind.trim();
+    // A kind of XBRL with another name is a change of the site, and a person must see it.
+    (!kind.is_empty() && kind.len() <= LONGEST_KIND && !kind.contains("XBRL"))
+        .then(|| kind.to_owned())
 }
 
 /// Finds the address of a report in an answer. It can only be a page of the same site.

@@ -35,6 +35,7 @@ enum Fault {
     OtherCompany,
     NoLink,
     OtherKind,
+    Release,
     NotAZip,
     OtherQuarter,
     TwoFiles,
@@ -157,6 +158,11 @@ fn behave(heard: &Heard, fault: Fault) -> Vec<u8> {
             return match fault {
                 Fault::Captcha if trouble => page("<div>CAPTCHA</div>", "test"),
                 Fault::OtherKind if trouble => page("Instrumentos financieros", "report"),
+                Fault::Release if trouble => page(
+                    "<td>Documento:</td><td>Reporte de\n Resultados</td>\
+                     <td>Tipo de Informaci&#243;n:</td><td>Informaci&#243;n Trimestral</td>",
+                    "report",
+                ),
                 Fault::Refusal if trouble => answer(403, "", b"The request is blocked."),
                 _ => page(
                     "<td>Informaci&#243;n <b>Financiera</b> Trimestral\n XBRL</td>\
@@ -326,6 +332,33 @@ fn run(fault: Fault) -> Done {
 }
 
 #[test]
+fn a_document_that_is_not_a_report_is_not_asked_again() {
+    let done = run(Fault::Release);
+    assert_eq!(done.run.state, RunState::Finished, "{:?}", done.detail);
+    assert_eq!(
+        done.heard.len(),
+        7,
+        "nothing after the page of the document"
+    );
+    assert_eq!((done.run.saved, done.saved.len()), (1, 1));
+    let folders = Folders::new(done.folder.path(), done.folder.path(), false);
+    let records = Records::open(&folders.records()).unwrap();
+    let skipped: Vec<_> = records
+        .log(done.run.id, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|entry| match entry.event {
+            scriptorium_protocol::Event::Skipped { kind } => Some(kind),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(skipped, ["Reporte de Resultados"]);
+    let left: Vec<_> = records.listings(SOURCE).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].report, "20");
+}
+
+#[test]
 fn a_run_gets_the_reports_with_all_its_waits() {
     let done = run(Fault::None);
     assert_eq!(done.run.state, RunState::Finished, "{:?}", done.detail);
@@ -474,6 +507,9 @@ fn real_answers_have_what_the_script_needs() {
     println!("{}", link(&decode(&text("3-link.body"))).unwrap());
     let page = text("4-report.body");
     assert!(words(&page).contains(KIND) && decode(&page).contains(DOWNLOAD));
+    assert_eq!(other_kind(&page), None);
+    let release = decode(&page).replace("Información Financiera Trimestral XBRL", "Constancia");
+    assert_eq!(other_kind(&release).as_deref(), Some("Constancia"));
     let report = Instance::from_zip(&read("5-file.body")).unwrap();
     println!(
         "{} {} facts, {}",

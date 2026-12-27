@@ -15,6 +15,7 @@ use scriptorium_protocol::{
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::plan::Job;
 use crate::{Error, Result};
 
 /// Time that a process waits for another one that writes.
@@ -99,6 +100,15 @@ CREATE TABLE files (
     run INTEGER NOT NULL REFERENCES runs (id)
 ) STRICT;
 CREATE INDEX files_of_reports ON files (source, report);
+-- Listed documents that are not reports, with what the source calls them.
+CREATE TABLE others (
+    source TEXT NOT NULL,
+    report TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    found TEXT NOT NULL,
+    run INTEGER NOT NULL REFERENCES runs (id),
+    PRIMARY KEY (source, report)
+) STRICT;
 "];
 
 /// A report that a source listed.
@@ -309,7 +319,7 @@ impl Records {
         })
     }
 
-    /// Returns what a source listed. In each quarter, the first report goes first.
+    /// Returns the reports that a source listed. In each quarter, the first report goes first.
     ///
     /// # Errors
     ///
@@ -317,7 +327,8 @@ impl Records {
     pub fn listings(&self, source: &str) -> Result<Vec<Listing>> {
         let mut statement = self.connection.prepare(
             "SELECT report, company, quarter, received, title, address, rank FROM listings
-             WHERE source = ?1 ORDER BY company, quarter, rank, received, report",
+             WHERE source = ?1 AND report NOT IN (SELECT report FROM others WHERE source = ?1)
+             ORDER BY company, quarter, rank, received, report",
         )?;
         let rows = statement.query_map([source], |row| {
             Ok(Listing {
@@ -682,6 +693,35 @@ impl Records {
     /// Fails if the records cannot be written.
     pub fn complete(&mut self, run: RunId, source: &str, original: &Original) -> Result<()> {
         self.change(|transaction| insert_original(transaction, run, source, original))
+    }
+
+    /// Records that a document of a list is not a report. The lists do not show it again.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the records cannot be written.
+    pub fn add_other(
+        &mut self,
+        run: RunId,
+        source: &str,
+        job: &Job,
+        kind: String,
+        now: Timestamp,
+    ) -> Result<()> {
+        self.change(|transaction| {
+            transaction.execute(
+                "INSERT INTO others (source, report, kind, found, run) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (source, report) DO NOTHING",
+                params![source, job.report, kind, now.to_string(), run],
+            )?;
+            add_entry(
+                transaction,
+                run,
+                now,
+                Some(&job.target),
+                &Event::Skipped { kind },
+            )
+        })
     }
 
     /// Adds an original that is on the disk.

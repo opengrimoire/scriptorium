@@ -178,6 +178,7 @@ fn receive(answer: ureq::http::Response<ureq::Body>) -> Reaction {
         headers,
         content,
         problem: problem.map(|(reason, detail)| Problem { reason, detail }),
+        other: None,
     }
 }
 
