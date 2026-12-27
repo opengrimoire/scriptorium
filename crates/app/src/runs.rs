@@ -196,10 +196,19 @@ fn tone(state: &RunState, colors: Theme) -> Hsla {
         RunState::Requesting | RunState::Waiting { .. } | RunState::Resting { .. } => colors.select,
         RunState::Review => colors.caution,
         RunState::Finished => colors.positive,
-        RunState::Stopped {
-            reason: StopReason::Person,
-        } => colors.text_2,
-        RunState::Stopped { .. } => colors.negative,
+        RunState::Stopped { reason } => stop_tone(*reason, colors),
+    }
+}
+
+/// The color of a stop. An unexpected answer only asks a person to look at it.
+fn stop_tone(reason: StopReason, colors: Theme) -> Hsla {
+    match reason {
+        StopReason::Person => colors.text_2,
+        StopReason::Unexpected => colors.caution,
+        StopReason::Refused
+        | StopReason::Connection
+        | StopReason::Disk
+        | StopReason::Interrupted => colors.negative,
     }
 }
 
@@ -615,7 +624,7 @@ fn line(
             reason: StopReason::Person,
             ..
         } => colors.text,
-        Event::Stopped { .. } => colors.negative,
+        Event::Stopped { reason, .. } => stop_tone(*reason, colors),
         Event::Waited { .. } => colors.text_2,
         _ => colors.text,
     };
