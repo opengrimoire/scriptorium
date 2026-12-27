@@ -14,10 +14,13 @@ use crate::figures::MISSING;
 use crate::grid::Grid;
 use crate::language::{COMPANIES, FILES, REPORTS, group, language, size, texts};
 use crate::pipelines::script_color;
+use crate::scroll::Scroll;
 use crate::store::Store;
 use crate::theme::{theme, u};
 use crate::ui::{ROW, TOOLTIP_DELAY, TextStyles, icon, tooltip_with_title};
 
+/// Usual smallest width of a list. Without space for two, one goes below the other.
+const COLUMN: f32 = 280.0;
 /// The states, from the best one to the missing ones.
 const STATES: [CellState; 6] = [
     CellState::Report(ReportState::Published),
@@ -52,28 +55,36 @@ impl DashboardView {
 
 impl Render for DashboardView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = div()
-            .id("dashboard")
-            .size_full()
-            .overflow_y_scroll()
-            .px(u(20.0))
-            .pt(u(16.0))
-            .pb(u(24.0));
+        let view = div().id("dashboard").px(u(20.0)).pt(u(16.0)).pb(u(24.0));
         let Some(catalog) = self.store.read(cx).catalog().cloned() else {
-            return view;
+            return Scroll::new("dashboard-scroll", view).size_full();
         };
         let today = Zoned::now().date();
-        view.child(coverage(&catalog, cx))
+        let view = view
+            .child(coverage(&catalog, cx))
             .child(
                 div()
                     .mt(u(36.0))
                     .flex()
                     .items_start()
-                    .gap(u(48.0))
-                    .child(coming(&catalog, today, cx).flex_1().min_w_0())
-                    .child(storage(&catalog, cx).flex_1().min_w_0()),
+                    .flex_wrap()
+                    .gap_x(u(48.0))
+                    .gap_y(u(36.0))
+                    .child(
+                        coming(&catalog, today, cx)
+                            .flex_1()
+                            .flex_basis(u(COLUMN))
+                            .min_w_0(),
+                    )
+                    .child(
+                        storage(&catalog, cx)
+                            .flex_1()
+                            .flex_basis(u(COLUMN))
+                            .min_w_0(),
+                    ),
             )
-            .child(sources(&catalog, cx).mt(u(36.0)))
+            .child(sources(&catalog, cx).mt(u(36.0)));
+        Scroll::new("dashboard-scroll", view).size_full()
     }
 }
 

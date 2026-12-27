@@ -3,20 +3,31 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AnyView, App, ClickEvent, Context, Div, ElementId, FocusHandle, FontFeatures,
-    FontWeight, IntoElement, ParentElement, Render, RenderOnce, Role, SharedString, Stateful,
-    StyleRefinement, Toggled, Window, anchored, deferred, div, point, prelude::*, px, svg,
+    Anchor, AnyElement, AnyView, App, ClickEvent, Context, Div, ElementId, FocusHandle,
+    FontFeatures, FontWeight, IntoElement, ParentElement, Render, RenderOnce, Role, SharedString,
+    Stateful, StyleRefinement, Toggled, Transformation, Window, anchored, deferred, div,
+    percentage, point, prelude::*, px, svg,
 };
 
-use crate::assets::{FONT, Icon};
+use crate::assets::Icon;
+use crate::frame::{inside, round_as_window};
 use crate::language::texts;
-use crate::shell::{NextControl, PreviousControl};
-use crate::theme::{theme, u};
+use crate::scroll::Scroll;
+use crate::shell::{GoToView, NextControl, NextView, PreviousControl, PreviousView};
+use crate::theme::{font, t, theme, u};
 
 /// Time before a tooltip appears.
 pub const TOOLTIP_DELAY: Duration = Duration::from_millis(400);
 /// Height of a control.
 pub const CONTROL: f32 = 32.0;
+/// Height of a button on the title bar.
+pub const SMALL_CONTROL: f32 = 28.0;
+/// Largest part of the window that a dialog covers.
+const MODAL_PART: f32 = 0.94;
+/// Layer of a dialog.
+const MODAL: usize = 2;
+/// Layer of a menu, which can be on a dialog.
+const POPUP: usize = 3;
 /// Height of a row of a table.
 pub const ROW: f32 = 28.0;
 /// Width of the panel at the side of a view.
@@ -31,26 +42,31 @@ pub fn same_width_digits() -> FontFeatures {
 pub trait TextStyles: Styled + Sized {
     /// The name of a view.
     fn title(self) -> Self {
-        self.text_size(u(20.0))
-            .line_height(u(26.0))
+        self.text_size(t(20.0))
+            .line_height(t(26.0))
             .font_weight(FontWeight::SEMIBOLD)
     }
 
     /// The name of a part.
     fn section(self) -> Self {
-        self.text_size(u(16.0))
-            .line_height(u(22.0))
+        self.text_size(t(16.0))
+            .line_height(t(22.0))
             .font_weight(FontWeight::SEMIBOLD)
     }
 
     /// Usual text.
     fn body(self) -> Self {
-        self.text_size(u(14.0)).line_height(u(20.0))
+        self.text_size(t(14.0)).line_height(t(20.0))
     }
 
     /// Small text.
     fn note(self) -> Self {
-        self.text_size(u(12.5)).line_height(u(16.0))
+        self.text_size(t(12.5)).line_height(t(16.0))
+    }
+
+    /// The smallest text, for the keys of a shortcut.
+    fn small(self) -> Self {
+        self.text_size(t(10.67)).line_height(t(14.0))
     }
 
     /// Text for columns of numbers.
@@ -65,6 +81,7 @@ impl<T: Styled> TextStyles for T {}
 #[derive(IntoElement)]
 pub struct IconView {
     icon: Icon,
+    turned: bool,
     style: StyleRefinement,
 }
 
@@ -72,10 +89,19 @@ pub struct IconView {
 pub fn icon(icon: Icon) -> IconView {
     IconView {
         icon,
+        turned: false,
         style: StyleRefinement::default(),
     }
     .size(u(16.0))
     .flex_none()
+}
+
+impl IconView {
+    /// Turns it upside down, as the arrow of an open menu.
+    pub fn turned(mut self, turned: bool) -> Self {
+        self.turned = turned;
+        self
+    }
 }
 
 impl Styled for IconView {
@@ -90,6 +116,9 @@ impl RenderOnce for IconView {
         let color = self.style.text.color.unwrap_or(window.text_style().color);
         let mut drawing = svg().path(self.icon.path());
         *drawing.style() = self.style;
+        if self.turned {
+            drawing = drawing.with_transformation(Transformation::rotate(percentage(0.5)));
+        }
         drawing.text_color(color)
     }
 }
@@ -101,8 +130,23 @@ pub enum Look {
     Main,
     /// Another action.
     Quiet,
-    /// An action on the frame of the window.
+    /// An action in the settings, which is smaller. It has no tooltip.
+    Small,
+    /// A small action beside a control, with an edge. It has no tooltip.
+    Beside,
+    /// An action on the title bar, which is smaller.
     Frame,
+}
+
+/// What a button shows for a while in place of its text. Its width stays the same, so each text has to
+/// be shorter than the usual one.
+pub enum Status {
+    /// It works, and nobody can press it again.
+    Busy(&'static str),
+    /// It is done.
+    Done(&'static str),
+    /// It did not work. The detail is the tooltip.
+    Failed(&'static str, SharedString),
 }
 
 /// What a control does when it is pressed.
@@ -117,7 +161,9 @@ pub struct Button {
     only_icon: bool,
     look: Look,
     selected: Option<bool>,
+    open: Option<bool>,
     disabled: bool,
+    status: Option<Status>,
     press: Option<Press>,
 }
 
@@ -131,7 +177,9 @@ impl Button {
             only_icon: false,
             look: Look::Quiet,
             selected: None,
+            open: None,
             disabled: false,
+            status: None,
             press: None,
         }
     }
@@ -163,9 +211,21 @@ impl Button {
         self
     }
 
+    /// Makes it the button of a panel, which can be open.
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = Some(open);
+        self
+    }
+
     /// Makes it impossible to press.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Shows how its action goes, in the button itself.
+    pub fn status(mut self, status: Option<Status>) -> Self {
+        self.status = status;
         self
     }
 
@@ -182,17 +242,36 @@ impl Button {
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = theme(cx);
-        let selected = self.selected == Some(true);
+        let open = self.open == Some(true);
+        let selected = open || self.selected == Some(true);
         let hover = match self.look {
             Look::Frame => colors.frame_hover,
-            Look::Quiet => colors.hover,
+            Look::Quiet | Look::Small | Look::Beside => colors.hover,
             Look::Main => colors.accent.opacity(0.88),
         };
+        let (size, picture_size) = match self.look {
+            Look::Frame | Look::Small => (SMALL_CONTROL, 14.0),
+            Look::Beside => (SMALL_CONTROL, 12.0),
+            Look::Main | Look::Quiet => (CONTROL, 16.0),
+        };
         let label = self.label.clone();
+        let has_tooltip = !matches!(self.look, Look::Small | Look::Beside);
+        let busy = matches!(self.status, Some(Status::Busy(_)));
+        let (status, detail) = match self.status {
+            None => (None, None),
+            Some(Status::Busy(text)) => (Some((self.icon, text, colors.text_2)), None),
+            Some(Status::Done(text)) => (Some((Some(Icon::Check), text, colors.positive)), None),
+            Some(Status::Failed(text, detail)) => (
+                Some((Some(Icon::Warning), text, colors.negative)),
+                Some(detail),
+            ),
+        };
+        let spoken = status.map_or_else(|| self.label.clone(), |(_, text, _)| text.into());
         div()
             .id(self.id)
             .role(Role::Button)
-            .aria_label(self.label.clone())
+            .aria_label(spoken)
+            .when_some(self.open, |button, open| button.aria_expanded(open))
             .when_some(self.selected, |button, selected| {
                 button.aria_toggled(if selected {
                     Toggled::True
@@ -205,7 +284,7 @@ impl RenderOnce for Button {
             .items_center()
             .justify_center()
             .gap(u(8.0))
-            .h(u(CONTROL))
+            .h(u(size))
             .rounded(u(6.0))
             .body()
             .whitespace_nowrap()
@@ -213,7 +292,7 @@ impl RenderOnce for Button {
             .border_color(gpui::transparent_black())
             .map(|button| {
                 if self.only_icon {
-                    button.w(u(CONTROL))
+                    button.w(u(size))
                 } else {
                     button.px(u(12.0))
                 }
@@ -223,18 +302,26 @@ impl RenderOnce for Button {
                 Look::Quiet if !self.only_icon && self.selected.is_none() => button
                     .border_color(colors.rule_strong)
                     .text_color(colors.text),
+                Look::Beside => button
+                    .border_color(colors.rule)
+                    .bg(colors.button)
+                    .text_color(colors.text),
+                Look::Small => button.text_color(colors.muted),
                 Look::Quiet | Look::Frame => {
                     button.text_color(if selected { colors.text } else { colors.text_2 })
                 }
             })
             .when(selected, |button| button.bg(hover))
             .when(self.disabled, |button| {
-                button.opacity(0.45).cursor_not_allowed()
+                button.opacity(0.4).cursor_not_allowed()
             })
             .when(!self.disabled, |button| {
                 button
                     .tab_index(0)
                     .focus_visible(move |style| style.border_color(colors.select))
+            })
+            .when(!self.disabled && !busy, |button| {
+                button
                     .hover(move |style| style.bg(hover))
                     .when_some(self.press, |button, press| {
                         button.on_click(move |event, window, cx| {
@@ -243,9 +330,36 @@ impl RenderOnce for Button {
                         })
                     })
             })
-            .children(self.icon.map(icon))
-            .when(!self.only_icon, |button| button.child(self.label))
-            .when(self.only_icon, |button| {
+            .map(|button| {
+                let content = |picture: Option<Icon>, text: Option<SharedString>| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(u(8.0))
+                        .children(picture.map(|picture| icon(picture).size(u(picture_size))))
+                        .children(text)
+                };
+                let usual = content(self.icon, (!self.only_icon).then_some(self.label));
+                match status {
+                    None => button.child(usual),
+                    // The usual text still gives the width.
+                    Some((picture, text, color)) => {
+                        button.relative().child(usual.invisible()).child(
+                            content(picture, Some(text.into()))
+                                .absolute()
+                                .inset_0()
+                                .text_color(color),
+                        )
+                    }
+                }
+            })
+            .when_some(detail, |button, detail| {
+                button
+                    .tooltip(move |_, cx| tooltip(detail.clone(), cx))
+                    .tooltip_show_delay(TOOLTIP_DELAY)
+            })
+            .when(self.only_icon && !open && has_tooltip, |button| {
                 button
                     .tooltip(move |_, cx| tooltip(label.clone(), cx))
                     .tooltip_show_delay(TOOLTIP_DELAY)
@@ -270,6 +384,9 @@ impl Render for Tooltip {
 }
 
 /// The box of a tooltip. The strong lines are the data, and the others explain it.
+///
+/// The lines are blocks, not a flex column: GPUI sizes a column before it knows its width, so the box
+/// would have the height of text that does not wrap.
 pub fn tooltip_box(lines: impl IntoIterator<Item = (SharedString, bool)>, cx: &App) -> Div {
     let colors = theme(cx);
     div()
@@ -277,15 +394,13 @@ pub fn tooltip_box(lines: impl IntoIterator<Item = (SharedString, bool)>, cx: &A
         .px(u(10.0))
         .py(u(6.0))
         .max_w(u(320.0))
-        .flex()
-        .flex_col()
         .rounded(u(6.0))
         .border_1()
         .border_color(colors.rule)
         .bg(colors.raised)
         .shadow_md()
         // A tooltip is outside of the view that sets the font.
-        .font_family(FONT)
+        .font_family(font(cx))
         .note()
         .children(lines.into_iter().map(|(line, strong)| {
             div()
@@ -418,7 +533,7 @@ pub fn in_the_middle(children: impl IntoIterator<Item = AnyElement>) -> Div {
 }
 
 /// Moves the focus to the next control inside an element, and starts again after the last one.
-fn focus_next_inside(area: &FocusHandle, window: &mut Window, cx: &mut App) {
+pub fn focus_next_inside(area: &FocusHandle, window: &mut Window, cx: &mut App) {
     if area.contains_focused(window, cx) {
         window.focus_next(cx);
     }
@@ -429,7 +544,7 @@ fn focus_next_inside(area: &FocusHandle, window: &mut Window, cx: &mut App) {
 }
 
 /// Moves the focus to the control before inside an element, and starts again from the last one.
-fn focus_previous_inside(area: &FocusHandle, window: &mut Window, cx: &mut App) {
+pub fn focus_previous_inside(area: &FocusHandle, window: &mut Window, cx: &mut App) {
     let before = window.focused(cx);
     if before.as_ref() != Some(area) && area.contains_focused(window, cx) {
         window.focus_prev(cx);
@@ -452,6 +567,9 @@ fn focus_previous_inside(area: &FocusHandle, window: &mut Window, cx: &mut App) 
     window.focus(&last, cx);
 }
 
+/// Space around the content of a dialog.
+const DIALOG_EDGE: f32 = 20.0;
+
 /// A dialog over the whole window. A press outside of it closes it.
 pub fn dialog(
     label: &'static str,
@@ -461,24 +579,42 @@ pub fn dialog(
     window: &Window,
     cx: &App,
 ) -> AnyElement {
+    let panel = div().id("dialog").flex().flex_col().w(u(420.0)).child(
+        Scroll::new(
+            "dialog-scroll",
+            div().id("dialog-content").p(u(DIALOG_EDGE)).child(content),
+        )
+        .inset(DIALOG_EDGE)
+        .floating(),
+    );
+    modal(label, focus, panel, close, window, cx)
+}
+
+/// A panel in the middle of the window that keeps the focus inside. A press outside of it closes it.
+pub fn modal(
+    label: &'static str,
+    focus: &FocusHandle,
+    panel: Stateful<Div>,
+    close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
     let colors = theme(cx);
-    let size = window.viewport_size();
+    let inside = inside(window);
     let (next, previous) = (focus.clone(), focus.clone());
     deferred(
-        anchored().position(point(px(0.0), px(0.0))).child(
-            div()
-                .id("scrim")
+        anchored().position(inside.origin).child(
+            round_as_window(div().id("scrim"), window)
                 .occlude()
-                .w(size.width)
-                .h(size.height)
+                .w(inside.size.width)
+                .h(inside.size.height)
                 .flex()
                 .items_center()
                 .justify_center()
                 .bg(colors.scrim)
                 .on_click(close)
                 .child(
-                    div()
-                        .id("dialog")
+                    panel
                         .role(Role::Dialog)
                         .aria_label(label)
                         .track_focus(focus)
@@ -486,25 +622,102 @@ pub fn dialog(
                         .on_action(move |_: &NextControl, window, cx| {
                             focus_next_inside(&next, window, cx);
                         })
+                        // The view behind a dialog does not change.
+                        .on_action(|_: &GoToView, _, _| {})
+                        .on_action(|_: &NextView, _, _| {})
+                        .on_action(|_: &PreviousView, _, _| {})
                         .on_action(move |_: &PreviousControl, window, cx| {
                             focus_previous_inside(&previous, window, cx);
                         })
-                        .w(u(420.0))
-                        .p(u(20.0))
-                        .rounded(u(8.0))
+                        .max_w(inside.size.width * MODAL_PART)
+                        .max_h(inside.size.height * MODAL_PART)
+                        .rounded(u(12.0))
                         .border_1()
                         .border_color(colors.rule)
-                        .bg(colors.raised)
+                        .bg(colors.dialog)
                         .text_color(colors.text)
                         .shadow_lg()
                         // A press inside does not close it.
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(content),
+                        .on_click(|_, _, cx| cx.stop_propagation()),
                 ),
         ),
     )
-    .with_priority(2)
+    .with_priority(MODAL)
     .into_any_element()
+}
+
+/// Where a popup opens, next to its control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Below,
+    Above,
+}
+
+/// Space between a popup and its control.
+pub const POPUP_SPACE: f32 = 6.0;
+
+/// Space around the lines of a popup. Its scrollbar is there.
+pub const POPUP_EDGE: f32 = 6.0;
+
+/// A menu at the bottom right of a control, above everything else.
+///
+/// A press outside of it only closes it. If the press also reached the control, it would open the
+/// menu again.
+pub fn popup(
+    menu: Stateful<Div>,
+    side: Side,
+    close: impl Fn(&mut Window, &mut App) + 'static,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let colors = theme(cx);
+    let size = window.viewport_size();
+    let (corner, space) = match side {
+        Side::Below => (Anchor::TopRight, POPUP_SPACE),
+        Side::Above => (Anchor::BottomRight, -POPUP_SPACE),
+    };
+    div()
+        .absolute()
+        .map(|place| match side {
+            Side::Below => place.top_full(),
+            Side::Above => place.bottom_full(),
+        })
+        .right_0()
+        .child(
+            deferred(
+                anchored().position(point(px(0.0), px(0.0))).child(
+                    div()
+                        .occlude()
+                        .w(size.width)
+                        .h(size.height)
+                        .on_any_mouse_down(move |_, window, cx| {
+                            cx.stop_propagation();
+                            close(window, cx);
+                        }),
+                ),
+            )
+            .with_priority(POPUP),
+        )
+        .child(
+            deferred(
+                anchored()
+                    .anchor(corner)
+                    .offset(point(px(0.0), px(space)))
+                    .snap_to_window_with_margin(px(16.0))
+                    .child(
+                        menu.occlude()
+                            .max_w(size.width * MODAL_PART)
+                            .p(u(POPUP_EDGE))
+                            .rounded(u(12.0))
+                            .border_1()
+                            .border_color(colors.rule)
+                            .bg(colors.raised)
+                            .text_color(colors.text)
+                            .shadow_md(),
+                    ),
+            )
+            .with_priority(POPUP + 1),
+        )
 }
 
 /// A problem in a sentence.
@@ -522,5 +735,65 @@ pub fn warning(text: impl Into<SharedString>, cx: &App) -> Div {
 pub fn open_page(address: &str, cx: &App) {
     if address.starts_with("https://") {
         cx.open_url(address);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::{
+        AvailableSpace, Pixels, Size, TestAppContext, VisualTestContext, WindowAppearance, canvas,
+        size,
+    };
+
+    use super::*;
+    use crate::theme::{Appearance, apply};
+
+    /// The size of a box in the space that GPUI gives to a tooltip.
+    fn measure(
+        cx: &mut VisualTestContext,
+        make: impl FnOnce(&App) -> Div + 'static,
+    ) -> Size<Pixels> {
+        let measured = Rc::new(Cell::new(None));
+        let result = measured.clone();
+        cx.draw(
+            point(px(0.0), px(0.0)),
+            size(px(800.0), px(600.0)),
+            move |_, _| {
+                canvas(
+                    move |_, window, cx| {
+                        result.set(Some(make(cx).into_any_element().layout_as_root(
+                            AvailableSpace::min_size(),
+                            window,
+                            cx,
+                        )));
+                    },
+                    |_, _, _, _| {},
+                )
+            },
+        );
+        measured.get().expect("the canvas was measured")
+    }
+
+    #[gpui::test]
+    fn the_box_of_a_tooltip_has_the_height_of_its_lines(cx: &mut TestAppContext) {
+        cx.update(|cx| apply(Appearance::Light, WindowAppearance::Light, cx));
+        let cx = cx.add_empty_window();
+        let long = || {
+            let text = "It never tries again by itself. ".repeat(6);
+            [
+                ("Stop".into(), true),
+                (text.trim().to_owned().into(), false),
+            ]
+        };
+        let short = measure(cx, |cx| {
+            tooltip_box([("Stop".into(), true), ("Short".into(), false)], cx)
+        });
+        let expected = measure(cx, move |cx| tooltip_box(long(), cx).w(u(320.0)));
+        let actual = measure(cx, move |cx| tooltip_box(long(), cx));
+        assert!(expected.height > short.height, "the long text must wrap");
+        assert_eq!(actual, expected);
     }
 }

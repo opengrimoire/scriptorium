@@ -1,10 +1,12 @@
 //! The data of one report: its numbers, and the original file.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
-    App, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Role, SharedString,
-    Styled, Subscription, Task, UniformListScrollHandle, Window, div, prelude::*, uniform_list,
+    App, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Role, ScrollHandle,
+    SharedString, Styled, Subscription, Task, UniformListScrollHandle, Window, div, prelude::*,
+    uniform_list,
 };
 use scriptorium_protocol::{
     Ask, CellState, Company, FailureKind, Reply, Report, ReportKey, ReportState, Row, Section,
@@ -16,10 +18,12 @@ use crate::cells::sample;
 use crate::copy::{CopyError, FileCopy, plain_name};
 use crate::figures::{MISSING, Scale, currency, period, shown};
 use crate::language::{language, size, texts};
+use crate::scroll::{Scroll, Scrollbar};
+use crate::shell::Back;
 use crate::store::{Link, Store};
 use crate::theme::{theme, u};
 use crate::ui::{
-    Button, ROW, TOOLTIP_DELAY, TextStyles, in_the_middle, open_page, tooltip_with_title,
+    Button, ROW, Status, TOOLTIP_DELAY, TextStyles, in_the_middle, open_page, tooltip_with_title,
 };
 
 /// Width of the list of sections.
@@ -30,6 +34,12 @@ const LABELS: f32 = 300.0;
 const PERIOD: f32 = 116.0;
 /// Space before a row for each level.
 const INDENT: f32 = 12.0;
+/// Space at each side of a table.
+const TABLE_EDGE: f32 = 20.0;
+/// The part of that space that has the scrollbar.
+const BESIDE_TABLE: f32 = 12.0;
+/// How long the button says that the copy is saved.
+const SAVED: Duration = Duration::from_millis(1600);
 /// Digits of the checksum that fit on a line.
 const SHORT_CHECKSUM: usize = 12;
 
@@ -51,8 +61,8 @@ enum Copying {
     Nothing,
     /// It is on its way.
     Saving(#[allow(dead_code)] Task<()>),
-    /// It is complete and checked.
-    Saved,
+    /// It is complete and checked. The button says it for a moment.
+    Saved(#[allow(dead_code)] Task<()>),
     /// It was not saved.
     Failed(SharedString),
 }
@@ -73,6 +83,8 @@ pub struct ReportView {
     table: Loaded<Rc<Shown>>,
     copying: Copying,
     rows: UniformListScrollHandle,
+    /// The place of a table that is wider than the window.
+    sides: ScrollHandle,
     connected: bool,
     _changes: Subscription,
 }
@@ -96,6 +108,7 @@ impl ReportView {
             table: Loaded::Nothing,
             copying: Copying::Nothing,
             rows: UniformListScrollHandle::new(),
+            sides: ScrollHandle::new(),
             _changes: changes,
         };
         view.load(cx);
@@ -236,7 +249,14 @@ impl ReportView {
             // The view can be closed already.
             let _ = this.update(cx, |this, cx| {
                 this.copying = match result {
-                    Ok(true) => Copying::Saved,
+                    Ok(true) => Copying::Saved(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(SAVED).await;
+                        // The view can be closed already.
+                        let _ = this.update(cx, |this, cx| {
+                            this.copying = Copying::Nothing;
+                            cx.notify();
+                        });
+                    })),
                     Ok(false) => Copying::Nothing,
                     Err(detail) => Copying::Failed(detail.into()),
                 };
@@ -315,10 +335,13 @@ impl Render for ReportView {
         let colors = theme(cx);
         let texts = texts(cx);
         let Some((company, report)) = self.report(cx) else {
-            return in_the_middle([div()
-                .text_color(colors.text_2)
-                .child(texts.not_found)
-                .into_any_element()]);
+            return in_the_middle([
+                back_button(cx).into_any_element(),
+                div()
+                    .text_color(colors.text_2)
+                    .child(texts.not_found)
+                    .into_any_element(),
+            ]);
         };
         let (company, report) = (company.clone(), report.clone());
         let content = match &self.sections {
@@ -347,6 +370,11 @@ fn message(text: &'static str, cx: &App) -> impl IntoElement + use<> {
         .text_color(theme(cx).text_2)
         .child(text)
         .into_any_element()])
+}
+
+fn back_button(cx: &App) -> Button {
+    Button::icon("back", Icon::Back, texts(cx).back)
+        .on_press(|_, window, cx| window.dispatch_action(Box::new(Back), cx))
 }
 
 /// Parts of the view.
@@ -385,6 +413,7 @@ impl ReportView {
                     .flex()
                     .items_center()
                     .gap(u(8.0))
+                    .child(back_button(cx))
                     .child(
                         div()
                             .title()
@@ -442,36 +471,21 @@ impl ReportView {
     }
 
     fn copy_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let colors = theme(cx);
         let texts = texts(cx);
         let status = match &self.copying {
             Copying::Nothing => None,
-            Copying::Saving(_) => Some((texts.saving, colors.text_2, None)),
-            Copying::Saved => Some((texts.copy_saved, colors.positive, None)),
-            Copying::Failed(detail) => {
-                Some((texts.copy_failed, colors.negative, Some(detail.clone())))
-            }
+            Copying::Saving(_) => Some(Status::Busy(texts.saving)),
+            Copying::Saved(_) => Some(Status::Done(texts.copy_saved)),
+            Copying::Failed(detail) => Some(Status::Failed(texts.copy_failed, detail.clone())),
         };
         div()
             .flex()
             .items_center()
             .gap(u(8.0))
-            .children(status.map(|(text, color, detail)| {
-                div()
-                    .id("copy-status")
-                    .note()
-                    .text_color(color)
-                    .child(text)
-                    .when_some(detail, |status, detail| {
-                        status
-                            .tooltip(move |_, cx| crate::ui::tooltip(detail.clone(), cx))
-                            .tooltip_show_delay(TOOLTIP_DELAY)
-                    })
-            }))
             .child(
                 Button::new("save-copy", texts.save_copy)
                     .with_icon(Icon::File)
-                    .disabled(matches!(self.copying, Copying::Saving(_)))
+                    .status(status)
                     .on_press(cx.listener(|this, _, _, cx| this.save_copy(cx))),
             )
             .child(crate::ui::help("save-help", texts.save_copy_help, cx))
@@ -536,19 +550,13 @@ impl ReportView {
             .map(|index| item(index, cx))
             .collect();
         let others: Vec<_> = others.into_iter().map(|index| item(index, cx)).collect();
-        div()
+        let list = div()
             .id("sections")
             .role(Role::TabList)
-            .w(u(SECTIONS))
-            .flex_none()
-            .h_full()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .px(u(12.0))
             .py(u(12.0))
-            .border_r_1()
-            .border_color(colors.rule)
             .children(statements)
             .when(!others.is_empty(), |list| {
                 list.child(
@@ -561,12 +569,18 @@ impl ReportView {
                         .child(texts.other_sections),
                 )
             })
-            .children(others)
+            .children(others);
+        Scroll::new("sections-scroll", list)
+            .w(u(SECTIONS))
+            .flex_none()
+            .h_full()
+            .border_r_1()
+            .border_color(colors.rule)
     }
 
     fn table(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let texts = texts(cx);
-        let place = div().flex_1().min_w_0().h_full();
+        let place = div().relative().flex_1().min_w_0().h_full();
         let shown = match &self.table {
             Loaded::Here(shown) => shown.clone(),
             Loaded::Nothing | Loaded::Loading(_) => {
@@ -578,38 +592,53 @@ impl ReportView {
         #[allow(clippy::cast_precision_loss)]
         let width = LABELS + shown.table.periods.len() as f32 * PERIOD;
         let rows = shown.clone();
-        place.child(
-            div()
-                .id("table-width")
-                .size_full()
-                .overflow_x_scroll()
-                .child(
-                    div()
-                        .h_full()
-                        .w_full()
-                        .min_w(u(width + 40.0))
-                        .flex()
-                        .flex_col()
-                        .px(u(20.0))
-                        .pt(u(12.0))
-                        .child(table_header(&shown, cx))
-                        .child(
-                            uniform_list("table", shown.table.rows.len(), {
-                                move |range, _, cx| {
-                                    range
-                                        .filter_map(|index| {
-                                            let row = rows.table.rows.get(index)?;
-                                            Some(table_row(index, row, rows.scale, cx))
-                                        })
-                                        .collect::<Vec<_>>()
-                                }
-                            })
-                            .flex_1()
-                            .min_h_0()
-                            .track_scroll(&self.rows),
-                        ),
-                ),
-        )
+        // The scrollbars have their own space at the right and at the bottom, so they never cover a
+        // number.
+        place
+            .pr(u(BESIDE_TABLE))
+            .child(
+                div()
+                    .id("table-width")
+                    .size_full()
+                    .overflow_x_scroll()
+                    // The wheel moves the rows, not the periods.
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&self.sides)
+                    .child(
+                        div()
+                            .h_full()
+                            .w_full()
+                            .min_w(u(width + 2.0 * TABLE_EDGE - BESIDE_TABLE))
+                            .flex()
+                            .flex_col()
+                            .pl(u(TABLE_EDGE))
+                            .pr(u(TABLE_EDGE - BESIDE_TABLE))
+                            .pt(u(12.0))
+                            .pb(u(8.0))
+                            .child(table_header(&shown, cx))
+                            .child(
+                                uniform_list("table", shown.table.rows.len(), {
+                                    move |range, _, cx| {
+                                        range
+                                            .filter_map(|index| {
+                                                let row = rows.table.rows.get(index)?;
+                                                Some(table_row(index, row, rows.scale, cx))
+                                            })
+                                            .collect::<Vec<_>>()
+                                    }
+                                })
+                                .flex_1()
+                                .min_h_0()
+                                .track_scroll(&self.rows)
+                                .map(|mut list| {
+                                    list.style().restrict_scroll_to_axis = Some(true);
+                                    list
+                                }),
+                            ),
+                    ),
+            )
+            .child(Scrollbar::of_list("table-bar", &self.rows))
+            .child(Scrollbar::new("table-width-bar", &self.sides).horizontal())
     }
 }
 

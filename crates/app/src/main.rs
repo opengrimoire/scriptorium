@@ -16,10 +16,13 @@ mod map;
 mod notices;
 mod pipelines;
 mod plan;
+mod planned;
+mod preferences;
 mod report;
 mod runs;
 #[cfg(test)]
 mod samples;
+mod scroll;
 mod settings;
 mod shell;
 mod store;
@@ -35,7 +38,10 @@ use gpui::{
 
 use crate::assets::{Assets, load_fonts};
 use crate::settings::{Place, Settings, SettingsFile};
-use crate::shell::{Back, NextControl, PreviousControl, Quit, Shell, apply_language, run_of_tag};
+use crate::shell::{
+    Back, GoToView, LAST_VIEW, NextControl, NextView, OpenSettings, PreviousControl, PreviousView,
+    Quit, Shell, ToggleTheme, ZoomIn, ZoomOut, ZoomReset, apply_language, run_of_tag,
+};
 use crate::store::Store;
 
 /// Identifier of the app for the system.
@@ -45,12 +51,48 @@ const APP_NAME: &str = "Scriptorium";
 /// First and smallest size of the window.
 const WINDOW: ((f32, f32), (f32, f32)) = ((1280.0, 800.0), (960.0, 600.0));
 
-/// Keys that close the app.
-const QUIT_KEYS: &str = if cfg!(target_os = "macos") {
-    "cmd-q"
-} else {
-    "ctrl-q"
-};
+/// A key together with the main key of the system.
+macro_rules! main_key {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
+
+/// The keys of the views, by position.
+const VIEW_KEYS: [&str; LAST_VIEW] = [
+    "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
+];
+
+/// The keys of the app.
+fn keys() -> Vec<KeyBinding> {
+    let mut keys = vec![
+        KeyBinding::new("escape", Back, None),
+        KeyBinding::new("tab", NextControl, None),
+        KeyBinding::new("shift-tab", PreviousControl, None),
+        KeyBinding::new(main_key!(","), OpenSettings, None),
+        KeyBinding::new(main_key!("shift-l"), ToggleTheme, None),
+        KeyBinding::new(main_key!("="), ZoomIn, None),
+        KeyBinding::new(main_key!("+"), ZoomIn, None),
+        KeyBinding::new(main_key!("shift-="), ZoomIn, None),
+        KeyBinding::new(main_key!("-"), ZoomOut, None),
+        KeyBinding::new(main_key!("0"), ZoomReset, None),
+        KeyBinding::new(main_key!("q"), Quit, None),
+        KeyBinding::new("ctrl-tab", NextView, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousView, None),
+        KeyBinding::new("ctrl-pagedown", NextView, None),
+        KeyBinding::new("ctrl-pageup", PreviousView, None),
+    ];
+    keys.extend(
+        (1..)
+            .zip(VIEW_KEYS)
+            .map(|(position, key)| KeyBinding::new(key, GoToView(position), None)),
+    );
+    keys
+}
 
 const USAGE: &str = "Usage: scriptorium [--host <name>] [--here] [--practice]
 
@@ -129,12 +171,8 @@ fn start(settings: Settings, file: Option<SettingsFile>, cx: &mut App) {
     }
     apply_language(settings.language, cx);
     theme::apply(settings.appearance, cx.window_appearance(), cx);
-    cx.bind_keys([
-        KeyBinding::new("escape", Back, None),
-        KeyBinding::new("tab", NextControl, None),
-        KeyBinding::new("shift-tab", PreviousControl, None),
-        KeyBinding::new(QUIT_KEYS, Quit, None),
-    ]);
+    theme::apply_font(settings.font, cx);
+    cx.bind_keys(keys());
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_text_scale_factor_change(App::refresh_windows)
         .detach();
@@ -208,6 +246,12 @@ mod tests {
         read(&["--here"])?.apply(&mut settings);
         assert_eq!(settings.place, Place::default());
         Ok(())
+    }
+
+    #[test]
+    fn gpui_understands_the_keys() {
+        // A key that it does not understand stops the app at its start.
+        assert!(!keys().is_empty());
     }
 
     #[test]

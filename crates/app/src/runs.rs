@@ -18,6 +18,7 @@ use scriptorium_protocol::{
 use crate::assets::Icon;
 use crate::language::{Language, REQUESTS, Texts, group, language, size, texts};
 use crate::plan::{PlanEvent, PlanView};
+use crate::scroll::{Scroll, Scrollbar};
 use crate::store::Store;
 use crate::theme::{Theme, theme, u};
 use crate::ui::{Button, Look, PANEL, ROW, TOOLTIP_DELAY, TextStyles, in_the_middle, warning};
@@ -53,6 +54,7 @@ pub struct RunsView {
     continues: bool,
     telling: Option<Task<()>>,
     tick: Option<Task<()>>,
+    list: UniformListScrollHandle,
     rows: UniformListScrollHandle,
     _changes: [Subscription; 2],
 }
@@ -82,6 +84,7 @@ impl RunsView {
             continues: false,
             telling: None,
             tick: None,
+            list: UniformListScrollHandle::new(),
             rows: UniformListScrollHandle::new(),
             _changes: changes,
         };
@@ -259,31 +262,33 @@ impl Render for RunsView {
             .child(self.detail(&run, cx))
             .when(self.continues, |view| {
                 view.child(
-                    div()
-                        .id("continue-panel")
-                        .w(u(PANEL))
-                        .flex_none()
-                        .h_full()
-                        .overflow_y_scroll()
-                        .border_l_1()
-                        .border_color(colors.rule)
-                        .px(u(20.0))
-                        .py(u(12.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .pb(u(8.0))
-                                .child(div().section().child(texts.continue_rest))
-                                .child(
-                                    Button::icon("close-continue", Icon::Close, texts.close)
-                                        .on_press(cx.listener(|this, _, _, cx| {
-                                            this.go_back(cx);
-                                        })),
-                                ),
-                        )
-                        .child(self.plan.clone()),
+                    Scroll::new(
+                        "continue-scroll",
+                        div()
+                            .id("continue-panel")
+                            .px(u(20.0))
+                            .py(u(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .pb(u(8.0))
+                                    .child(div().section().child(texts.continue_rest))
+                                    .child(
+                                        Button::icon("close-continue", Icon::Close, texts.close)
+                                            .on_press(cx.listener(|this, _, _, cx| {
+                                                this.go_back(cx);
+                                            })),
+                                    ),
+                            )
+                            .child(self.plan.clone()),
+                    )
+                    .w(u(PANEL))
+                    .flex_none()
+                    .h_full()
+                    .border_l_1()
+                    .border_color(colors.rule),
                 )
             })
     }
@@ -295,6 +300,7 @@ impl RunsView {
         let colors = theme(cx);
         let runs = self.store.read(cx).runs().clone();
         div()
+            .relative()
             .w(u(LIST))
             .flex_none()
             .h_full()
@@ -311,8 +317,10 @@ impl RunsView {
                             .collect::<Vec<_>>()
                     }),
                 )
-                .size_full(),
+                .size_full()
+                .track_scroll(&self.list),
             )
+            .child(Scrollbar::of_list("runs-bar", &self.list))
     }
 
     fn list_item(
@@ -526,6 +534,7 @@ impl RunsView {
         let source = self.source(run, cx).cloned();
         let source_id = run.plan.order.source.clone();
         div()
+            .relative()
             .flex_1()
             .min_h_0()
             .border_t_1()
@@ -548,6 +557,7 @@ impl RunsView {
                 .size_full()
                 .track_scroll(&self.rows),
             )
+            .child(Scrollbar::of_list("log-bar", &self.rows))
     }
 }
 

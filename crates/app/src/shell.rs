@@ -1,26 +1,31 @@
-//! The window: the views, the navigation and the notifications.
+//! The window: the title bar, the views and the notifications.
 
 use gpui::{
-    App, Context, Entity, FocusHandle, IntoElement, MouseButton, ParentElement, Render, Role,
-    SharedString, Styled, Subscription, SystemNotification, Window, WindowAppearance, actions,
-    anchored, deferred, div, prelude::*, px,
+    Action, App, Context, Entity, FocusHandle, FontWeight, IntoElement, ParentElement, Render,
+    Role, SharedString, Stateful, Styled, Subscription, SystemNotification, Window,
+    WindowAppearance, actions, div, prelude::*, px,
 };
 use scriptorium_protocol::{Problem, ReportKey, RunId, RunState};
 
-use crate::assets::{FONT, Icon};
+use crate::assets::Icon;
 use crate::client::LinkProblem;
 use crate::dashboard::DashboardView;
-use crate::frame::{frame, moves_window, window_buttons};
-use crate::language::{Language, language, texts};
+use crate::frame::{frame, inside, moves_window, round_bottom_as_window, window_buttons};
+use crate::language::{Language, texts};
 use crate::map::{MapEvent, MapView};
 use crate::notices::{Notice, NoticeKind};
 use crate::pipelines::PipelinesView;
+use crate::preferences::{Preferences, PreferencesEvent, change};
 use crate::report::ReportView;
 use crate::runs::{RunsEvent, RunsView};
+use crate::scroll::Scroll;
 use crate::settings::Place;
 use crate::store::{Link, Store, StoreEvent};
-use crate::theme::{Appearance, ROOT, apply, theme, u};
-use crate::ui::{Button, Look, TOOLTIP_DELAY, TextStyles, help, icon, in_the_middle, tooltip};
+use crate::theme::{Appearance, Percent, ROOT, ZOOMS, apply, font, set_text_size, theme, u};
+use crate::ui::{
+    Button, Look, POPUP_EDGE, POPUP_SPACE, SMALL_CONTROL, Side, TOOLTIP_DELAY, TextStyles,
+    focus_next_inside, focus_previous_inside, help, icon, in_the_middle, popup, tooltip,
+};
 
 actions!(
     scriptorium,
@@ -31,32 +36,95 @@ actions!(
         NextControl,
         /// Goes to the control before.
         PreviousControl,
+        /// Goes to the next view, and from the last one to the first.
+        NextView,
+        /// Goes to the view before, and from the first one to the last.
+        PreviousView,
+        /// Changes between the light and the dark theme.
+        ToggleTheme,
+        /// Opens the settings, or closes them.
+        OpenSettings,
+        /// Makes everything larger.
+        ZoomIn,
+        /// Makes everything smaller.
+        ZoomOut,
+        /// Goes back to the usual size.
+        ZoomReset,
         /// Closes the app.
         Quit,
     ]
 );
 
-/// Width of the navigation with and without names.
-const NAVIGATION: (f32, f32) = (176.0, 52.0);
-/// Width of a window that has space for the names.
-const WIDE: f32 = 1120.0;
+/// Goes to the view at a position, which starts at 1. [`LAST_VIEW`] is always the last one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Action)]
+#[action(namespace = scriptorium, no_json)]
+pub struct GoToView(pub usize);
+
+/// Position that means the last view, however many there are.
+pub const LAST_VIEW: usize = 9;
+
+/// How much of the title bar has space in the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Space {
+    /// Only what is nowhere else.
+    Least,
+    /// The views without their names.
+    Icons,
+    /// Part of the names.
+    Short,
+    Full,
+}
+
+impl Space {
+    /// The space in a window of this width, without the zoom.
+    fn of(width: f32) -> Self {
+        match width {
+            900.0.. => Self::Full,
+            680.0.. => Self::Short,
+            480.0.. => Self::Icons,
+            _ => Self::Least,
+        }
+    }
+
+    fn in_window(window: &Window) -> Self {
+        Self::of(inside(window).size.width / window.rem_size() * ROOT)
+    }
+}
+
 /// Height of the title bar.
-const TITLE_BAR: f32 = 44.0;
+const TITLE_BAR: f32 = 34.0;
+/// Largest width of a tab.
+const TAB_WIDTH: f32 = 200.0;
+/// Width of a tab without its name.
+const SMALL_TAB_WIDTH: f32 = 30.0;
 /// Start of the tag of a notification. The number of the run follows.
 const RUN_TAG: &str = "run-";
 
-/// A view of the navigation.
+/// A view, with its own tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
-    Map,
     Dashboard,
+    Map,
     Pipelines,
     Runs,
 }
 
-const VIEWS: [View; 4] = [View::Map, View::Dashboard, View::Pipelines, View::Runs];
+const VIEWS: [View; 4] = [View::Dashboard, View::Map, View::Pipelines, View::Runs];
 
 impl View {
+    /// The view at a position, which starts at 1.
+    fn at(position: usize) -> Option<Self> {
+        if position == LAST_VIEW {
+            return VIEWS.last().copied();
+        }
+        VIEWS.get(position.checked_sub(1)?).copied()
+    }
+
+    /// The view some places after this one. After the last one comes the first.
+    fn after(self, places: usize) -> Self {
+        VIEWS[(self as usize + places) % VIEWS.len()]
+    }
+
     fn icon(self) -> Icon {
         match self {
             Self::Map => Icon::Map,
@@ -77,6 +145,14 @@ impl View {
     }
 }
 
+/// The settings while they are open.
+struct OpenPreferences {
+    view: Entity<Preferences>,
+    /// What had the focus before.
+    before: Option<FocusHandle>,
+    _close: Subscription,
+}
+
 /// The root of the window.
 pub struct Shell {
     store: Entity<Store>,
@@ -87,8 +163,13 @@ pub struct Shell {
     runs: Entity<RunsView>,
     /// The data of a report, over the view that opened it.
     report: Option<Entity<ReportView>>,
-    /// The menu of the places is open.
+    /// The tab under the pointer.
+    pointed: Option<View>,
+    /// The settings, over everything.
+    preferences: Option<OpenPreferences>,
+    /// The panel of the data is open.
     places: bool,
+    places_focus: FocusHandle,
     focus: FocusHandle,
     _changes: Vec<Subscription>,
 }
@@ -122,13 +203,16 @@ impl Shell {
         ];
         let shell = Self {
             store,
-            view: View::Map,
+            view: View::Dashboard,
             map,
             dashboard,
             pipelines,
             runs,
             report: None,
+            pointed: None,
+            preferences: None,
             places: false,
+            places_focus: cx.focus_handle(),
             focus: cx.focus_handle(),
             _changes: changes,
         };
@@ -143,6 +227,12 @@ impl Shell {
         self.report = None;
         self.places = false;
         cx.notify();
+    }
+
+    /// Goes to a view with the keyboard. The control that had the focus is not in the new view.
+    fn go_with_keys(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.go_to(view, cx);
     }
 
     /// Shows a run.
@@ -163,7 +253,13 @@ impl Shell {
     }
 
     fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.places) || self.report.take().is_some() {
+        if self.preferences.is_some() {
+            return self.close_preferences(window, cx);
+        }
+        if self.places {
+            return self.close_places(window, cx);
+        }
+        if self.report.take().is_some() {
             window.focus(&self.focus, cx);
             cx.notify();
             return;
@@ -179,11 +275,64 @@ impl Shell {
         }
     }
 
-    fn change_place(&mut self, place: Place, cx: &mut Context<Self>) {
+    fn close_places(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.places = false;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn change_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         self.report = None;
         self.store.update(cx, |store, cx| store.go_to(place, cx));
+        self.close_places(window, cx);
+    }
+
+    fn toggle_theme(&mut self, _: &ToggleTheme, window: &mut Window, cx: &mut Context<Self>) {
+        let next = if theme(cx).dark {
+            Appearance::Light
+        } else {
+            Appearance::Dark
+        };
+        change(
+            &self.store,
+            |settings| settings.appearance = next,
+            window,
+            cx,
+        );
+    }
+
+    fn toggle_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preferences.is_some() {
+            return self.close_preferences(window, cx);
+        }
+        self.places = false;
+        let before = window.focused(cx);
+        let view = cx.new(|cx| Preferences::new(self.store.clone(), window, cx));
+        let close = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
+            PreferencesEvent::Close => this.close_preferences(window, cx),
+        });
+        self.preferences = Some(OpenPreferences {
+            view,
+            before,
+            _close: close,
+        });
         cx.notify();
+    }
+
+    fn close_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = self.preferences.take() {
+            window.focus(open.before.as_ref().unwrap_or(&self.focus), cx);
+            cx.notify();
+        }
+    }
+
+    fn zoom(&self, next: impl FnOnce(Percent) -> Percent, window: &Window, cx: &mut Context<Self>) {
+        change(
+            &self.store,
+            |settings| settings.zoom = next(settings.zoom),
+            window,
+            cx,
+        );
     }
 }
 
@@ -220,48 +369,64 @@ pub fn apply_language(choice: Option<Language>, cx: &mut App) {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.set_rem_size(px(ROOT * cx.text_scale_factor()));
+        let settings = self.store.read(cx).settings();
+        let (zoom, text_size) = (settings.zoom, settings.text_size);
+        window.set_rem_size(px(ROOT * cx.text_scale_factor() * zoom.factor()));
+        set_text_size(text_size);
         let colors = theme(cx);
-        let wide = window.viewport_size().width / window.rem_size() * ROOT >= WIDE;
         let content = div()
             .size_full()
             .flex()
-            .font_family(FONT)
-            .text_color(colors.text)
-            .body()
-            .child(self.navigation(wide, cx))
+            .flex_col()
+            .child(self.title_bar(window, cx))
             .child(
-                div()
+                round_bottom_as_window(div(), window)
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
+                    .min_h_0()
                     .flex()
                     .flex_col()
-                    .child(self.title_bar(window, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .flex_col()
-                            .overflow_hidden()
-                            .rounded_tl(u(8.0))
-                            .border_t_1()
-                            .border_l_1()
-                            .border_color(colors.rule)
-                            .bg(colors.surface)
-                            .children(self.trouble(cx))
-                            .child(div().flex_1().min_h_0().child(self.content(cx))),
-                    ),
+                    .overflow_hidden()
+                    .rounded_t(u(8.0))
+                    .border_t_1()
+                    .border_color(colors.rule)
+                    .bg(colors.surface)
+                    .children(self.trouble(cx))
+                    .child(div().flex_1().min_h_0().child(self.content(cx))),
             );
         div()
             .id("app")
             .size_full()
+            .font_family(font(cx))
+            .text_color(colors.text)
+            .body()
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::back))
+            .on_action(cx.listener(Self::toggle_theme))
+            .on_action(cx.listener(Self::toggle_settings))
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
+                this.zoom(|zoom| zoom.larger(ZOOMS), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
+                this.zoom(|zoom| zoom.smaller(ZOOMS), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomReset, window, cx| {
+                this.zoom(|_| Percent::default(), window, cx);
+            }))
+            .on_action(cx.listener(|this, go: &GoToView, window, cx| {
+                if let Some(view) = View::at(go.0) {
+                    this.go_with_keys(view, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextView, window, cx| {
+                this.go_with_keys(this.view.after(1), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousView, window, cx| {
+                this.go_with_keys(this.view.after(VIEWS.len() - 1), window, cx);
+            }))
             .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx))
             .child(frame(content, window, cx))
+            .children(self.preferences.as_ref().map(|open| open.view.clone()))
     }
 }
 
@@ -294,53 +459,78 @@ impl Shell {
     }
 
     fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let colors = theme(cx);
         let texts = texts(cx);
+        let space = Space::in_window(window);
         let practice = self.store.read(cx).settings().place.practice;
-        moves_window(div().id("title-bar"))
+        let picture = if theme(cx).dark {
+            Icon::Sun
+        } else {
+            Icon::Moon
+        };
+        // Only the empty space moves the window: a press that moves it is not a click.
+        div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(u(8.0))
             .h(u(TITLE_BAR))
-            .pl(u(if self.report.is_some() { 8.0 } else { 20.0 }))
-            .pr(u(10.0))
-            .when(self.report.is_some(), |bar| {
-                bar.child(
-                    Button::icon("back", Icon::Back, texts.back)
-                        .look(Look::Frame)
-                        .on_press(cx.listener(|this, _, window, cx| {
-                            this.back(&Back, window, cx);
-                        })),
-                )
-            })
-            .child(div().section().child(if self.report.is_some() {
-                texts.data
-            } else {
-                self.view.name(cx)
-            }))
-            .when(practice, |bar| {
-                bar.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(u(6.0))
-                        .px(u(8.0))
-                        .py(u(2.0))
-                        .rounded(u(4.0))
-                        .bg(colors.marker)
-                        .note()
-                        .child(icon(Icon::Practice).size(u(14.0)))
-                        .child(texts.practice),
-                )
-            })
-            .child(div().flex_1())
-            .child(window_buttons(window, cx))
+            .pl(u(6.0))
+            .pr(u(6.0))
+            .child(self.tabs(window, cx))
+            .child(
+                moves_window(div().id("title-space"))
+                    .flex_1()
+                    .min_w(u(if space > Space::Least { 32.0 } else { 4.0 }))
+                    .h_full(),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(u(2.0))
+                    .when(practice && space > Space::Least, |bar| {
+                        bar.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(u(6.0))
+                                .mr(u(4.0))
+                                .px(u(8.0))
+                                .py(u(2.0))
+                                .rounded(u(4.0))
+                                .bg(theme(cx).marker)
+                                .note()
+                                .child(icon(Icon::Practice).size(u(14.0)))
+                                .child(texts.practice),
+                        )
+                    })
+                    .child(self.place(window, cx))
+                    // The settings have it too.
+                    .when(space > Space::Least, |bar| {
+                        bar.child(
+                            Button::icon("theme", picture, texts.theme)
+                                .look(Look::Frame)
+                                .on_press(cx.listener(|this, _, window, cx| {
+                                    this.toggle_theme(&ToggleTheme, window, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::icon("open-settings", Icon::Settings, texts.settings)
+                            .look(Look::Frame)
+                            .open(self.preferences.is_some())
+                            .on_press(cx.listener(|this, _, window, cx| {
+                                this.toggle_settings(&OpenSettings, window, cx);
+                            })),
+                    )
+                    .child(window_buttons(window, cx)),
+            )
     }
 
-    fn navigation(&self, wide: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn tabs(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = theme(cx);
-        let active = self
+        let space = Space::in_window(window);
+        let run = self
             .store
             .read(cx)
             .runs()
@@ -350,132 +540,132 @@ impl Shell {
                 RunState::Review => colors.caution,
                 _ => colors.select,
             });
-        let items: Vec<_> = VIEWS
+        let is_plain = |view: View| view != self.view && Some(view) != self.pointed;
+        let tabs: Vec<_> = VIEWS
             .into_iter()
-            .map(|view| {
+            .enumerate()
+            .map(|(index, view)| {
                 let name = view.name(cx);
-                let selected = self.view == view;
-                navigation_item(name, view.icon(), name.into(), selected, wide, cx)
-                    .role(Role::Tab)
-                    .aria_selected(selected)
+                let before = index.checked_sub(1).and_then(|index| VIEWS.get(index));
+                let line = before.is_some_and(|before| is_plain(*before) && is_plain(view));
+                tab(view, name, self.view == view, space, cx)
+                    .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+                        if *inside {
+                            this.pointed = Some(view);
+                        } else if this.pointed == Some(view) {
+                            this.pointed = None;
+                        }
+                        cx.notify();
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| this.go_to(view, cx)))
-                    .children(active.filter(|_| view == View::Runs).map(|color| {
+                    .children(run.filter(|_| view == View::Runs).map(|color| {
                         div()
                             .size(u(8.0))
                             .flex_none()
                             .rounded(u(4.0))
                             .bg(color)
-                            .when(!wide, |dot| dot.absolute().top(u(4.0)).right(u(4.0)))
+                            .when(space < Space::Short, |dot| {
+                                dot.absolute().top(u(3.0)).right(u(3.0))
+                            })
                     }))
+                    .when(line, |tab| {
+                        tab.child(
+                            div()
+                                .absolute()
+                                .left(u(-3.0))
+                                .top(u(5.0))
+                                .w(px(1.0))
+                                .h(u(16.0))
+                                .bg(colors.text.opacity(0.12)),
+                        )
+                    })
             })
             .collect();
         div()
-            .w(u(if wide { NAVIGATION.0 } else { NAVIGATION.1 }))
-            .flex_none()
-            .h_full()
+            .id("views")
+            .role(Role::TabList)
             .flex()
-            .flex_col()
-            .px(u(8.0))
-            .pb(u(8.0))
-            .child(moves_window(div().id("navigation-top")).h(u(TITLE_BAR)))
-            .child(
-                div()
-                    .id("views")
-                    .role(Role::TabList)
-                    .flex()
-                    .flex_col()
-                    .gap(u(2.0))
-                    .children(items),
-            )
-            .child(moves_window(div().id("navigation-space")).flex_1())
-            .child(self.place(wide, cx))
-            .child(self.preferences(wide, cx))
+            .min_w_0()
+            .gap(u(4.0))
+            .children(tabs)
     }
 
-    fn preferences(&self, wide: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let texts = texts(cx);
-        let (picture, label, next) = if theme(cx).dark {
-            (Icon::Sun, texts.to_light, Appearance::Light)
-        } else {
-            (Icon::Moon, texts.to_dark, Appearance::Dark)
-        };
-        div()
-            .flex()
-            .when(!wide, Styled::flex_col)
-            .gap(u(2.0))
-            .pt(u(4.0))
-            .child(
-                Button::icon("theme", picture, label)
-                    .look(Look::Frame)
-                    .on_press(cx.listener(move |this, _, window, cx| {
-                        this.store.update(cx, |store, cx| {
-                            store.change_settings(|settings| settings.appearance = next, cx);
-                        });
-                        this.apply_theme(window.appearance(), cx);
-                    })),
-            )
-            .child(
-                Button::icon("language", Icon::Languages, texts.other_language)
-                    .look(Look::Frame)
-                    .on_press(cx.listener(|this, _, _, cx| {
-                        let next = language(cx).other();
-                        this.store.update(cx, |store, cx| {
-                            store.change_settings(|settings| settings.language = Some(next), cx);
-                        });
-                        apply_language(Some(next), cx);
-                    })),
-            )
-    }
-
-    /// Whose data this is, and the menu to change it.
-    fn place(&self, wide: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Whose data this is, and the panel to change it.
+    fn place(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = theme(cx);
         let store = self.store.read(cx);
         let place = store.settings().place.clone();
-        let (color, state) = match store.link() {
-            Link::Connecting => (colors.caution, texts(cx).connecting),
-            Link::Ready => (colors.positive, ""),
-            Link::Lost { .. } => (colors.negative, texts(cx).disconnected),
+        let state = match store.link() {
+            Link::Connecting => texts(cx).connecting,
+            Link::Ready => "",
+            Link::Lost { .. } => texts(cx).disconnected,
         };
+        let lost = matches!(store.link(), Link::Lost { .. });
+        let problem = lost
+            || store
+                .catalog()
+                .is_some_and(|catalog| !catalog.problems.is_empty());
         let name = place_name(place.host.as_deref(), cx);
-        let picture = if place.host.is_some() {
-            Icon::Server
+        let hint = if state.is_empty() {
+            format!("{}: {name}", texts(cx).data)
         } else {
-            Icon::Computer
+            format!("{name}: {state}")
         };
-        let hint: SharedString = if state.is_empty() {
-            format!("{} {name}", texts(cx).data_in).into()
+        let picture = if lost {
+            Icon::Disconnected
         } else {
-            format!("{name}: {state}").into()
+            Icon::Connected
         };
-        let menu = self.places.then(|| self.places_menu(&place, cx));
+        let panel = self.places.then(|| {
+            let this = cx.entity();
+            popup(
+                self.places_panel(&place, state, lost, window, cx),
+                Side::Below,
+                move |window, cx| {
+                    this.update(cx, |this, cx| this.close_places(window, cx));
+                },
+                window,
+                cx,
+            )
+        });
         div()
             .relative()
-            .child(
-                navigation_item("place", picture, name.clone(), false, wide, cx)
-                    .role(Role::Button)
-                    .aria_expanded(self.places)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.places = !this.places;
-                        cx.notify();
-                    }))
-                    .when(!self.places && wide, |item| {
-                        item.tooltip(move |_, cx| tooltip(hint.clone(), cx))
-                            .tooltip_show_delay(TOOLTIP_DELAY)
-                    })
-                    .child(
-                        div()
-                            .size(u(8.0))
-                            .flex_none()
-                            .rounded(u(4.0))
-                            .bg(color)
-                            .when(!wide, |dot| dot.absolute().top(u(4.0)).right(u(4.0))),
-                    ),
+            // Without space for the mark, the button has its color.
+            .when(
+                place.practice && Space::in_window(window) == Space::Least,
+                |button| button.rounded(u(6.0)).bg(colors.marker),
             )
-            .children(menu)
+            .child(
+                Button::icon("place", picture, hint)
+                    .look(Look::Frame)
+                    .open(self.places)
+                    .on_press(cx.listener(|this, _, window, cx| {
+                        this.places = true;
+                        window.focus(&this.places_focus, cx);
+                        cx.notify();
+                    })),
+            )
+            .when(problem, |button| {
+                button.child(
+                    icon(Icon::Warning)
+                        .absolute()
+                        .right(u(2.0))
+                        .bottom(u(2.0))
+                        .size(u(10.0))
+                        .text_color(colors.caution),
+                )
+            })
+            .children(panel)
     }
 
-    fn places_menu(&self, place: &Place, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn places_panel(
+        &self,
+        place: &Place,
+        state: &'static str,
+        lost: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<gpui::Div> {
         let colors = theme(cx);
         let texts = texts(cx);
         let hosts = self
@@ -500,65 +690,81 @@ impl Shell {
                 } else {
                     Icon::Computer
                 };
-                menu_item(
-                    ("host", index),
-                    picture,
-                    place_name(host.as_deref(), cx),
-                    chosen,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.change_place(next.clone(), cx);
-                }))
+                let name = place_name(host.as_deref(), cx);
+                let state = if chosen { state } else { "" };
+                menu_item(("host", index), picture, name, state, chosen, cx)
+                    .role(Role::MenuItemRadio)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.change_place(next.clone(), window, cx);
+                    }))
             })
             .collect();
         let practice = Place {
             host: place.host.clone(),
             practice: !place.practice,
         };
-        deferred(
-            anchored()
-                .anchor(gpui::Anchor::BottomLeft)
-                .offset(gpui::point(px(0.0), px(-4.0)))
-                .snap_to_window_with_margin(px(8.0))
-                .child(
-                    div()
-                        .id("places")
-                        .role(Role::Menu)
-                        .occlude()
-                        .w(u(220.0))
-                        .p(u(4.0))
-                        .rounded(u(8.0))
-                        .border_1()
-                        .border_color(colors.rule)
-                        .bg(colors.raised)
-                        .shadow_md()
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.places = false;
-                            cx.notify();
-                        }))
-                        .children(items)
-                        .child(div().h(px(1.0)).my(u(4.0)).bg(colors.rule))
-                        .child(
-                            menu_item(
-                                "practice",
-                                Icon::Practice,
-                                texts.practice.into(),
-                                place.practice,
-                                cx,
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.change_place(practice.clone(), cx);
-                            }))
-                            .child(help(
-                                "practice-help",
-                                texts.practice_help,
-                                cx,
-                            )),
-                        ),
-                ),
-        )
-        .with_priority(1)
+        let lines = div()
+            .id("places-lines")
+            .child(
+                div()
+                    .px(u(8.0))
+                    .py(u(4.0))
+                    .note()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(colors.text_2)
+                    .child(texts.data),
+            )
+            .children(items)
+            .child(div().h(px(1.0)).my(u(6.0)).bg(colors.rule))
+            .child(
+                menu_item(
+                    "practice",
+                    Icon::Practice,
+                    texts.practice.into(),
+                    "",
+                    place.practice,
+                    cx,
+                )
+                .role(Role::MenuItemCheckBox)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.change_place(practice.clone(), window, cx);
+                }))
+                .child(help("practice-help", texts.practice_help, cx)),
+            )
+            .when(lost, |panel| {
+                panel.child(div().flex().justify_end().pt(u(6.0)).child(
+                    Button::new("connect-place", texts.connect_now).on_press(cx.listener(
+                        |this, _, _, cx| {
+                            this.store.update(cx, Store::connect);
+                        },
+                    )),
+                ))
+            });
+        let (next, previous) = (self.places_focus.clone(), self.places_focus.clone());
+        div()
+            .id("places")
+            .role(Role::Menu)
+            .aria_label(texts.data)
+            .track_focus(&self.places_focus)
+            .tab_group()
+            .on_action(move |_: &NextControl, window, cx| focus_next_inside(&next, window, cx))
+            .on_action(move |_: &PreviousControl, window, cx| {
+                focus_previous_inside(&previous, window, cx);
+            })
+            .w(u(240.0))
+            .max_h(
+                inside(window).size.height
+                    - u(TITLE_BAR).to_pixels(window.rem_size())
+                    - px(2.0 * POPUP_SPACE),
+            )
+            .flex()
+            .flex_col()
+            .child(
+                Scroll::new("places-scroll", lines)
+                    .inset(0.0)
+                    .outside(POPUP_EDGE)
+                    .floating(),
+            )
     }
 
     /// What is wrong with the connection or the data, above the view.
@@ -623,80 +829,132 @@ fn place_name(host: Option<&str>, cx: &App) -> SharedString {
     )
 }
 
-/// A line of the navigation: an icon, and its name if there is space.
-fn navigation_item(
-    id: &'static str,
-    picture: Icon,
-    name: SharedString,
+/// A view on the title bar.
+fn tab(
+    view: View,
+    name: &'static str,
     selected: bool,
-    wide: bool,
+    space: Space,
     cx: &App,
-) -> gpui::Stateful<gpui::Div> {
+) -> Stateful<gpui::Div> {
     let colors = theme(cx);
-    let label = name.clone();
+    let hint = SharedString::from(format!("{name} (Alt+{})", view as usize + 1));
     div()
-        .id(id)
-        .aria_label(name.clone())
+        .id(("view", view as usize))
+        .role(Role::Tab)
+        .aria_label(name)
+        .aria_selected(selected)
         .tab_index(0)
         .relative()
         .flex()
         .items_center()
-        .gap(u(10.0))
-        .h(u(34.0))
-        .px(u(9.0))
+        .gap(u(6.0))
+        .w(u(if space > Space::Icons {
+            TAB_WIDTH
+        } else {
+            SMALL_TAB_WIDTH
+        }))
+        .min_w_0()
+        .h(u(SMALL_CONTROL))
+        .px(u(if space == Space::Full { 11.0 } else { 7.0 }))
         .rounded(u(6.0))
         .border_1()
         .border_color(gpui::transparent_black())
         .body()
-        .text_color(if selected { colors.text } else { colors.text_2 })
-        .when(selected, |item| item.bg(colors.frame_hover))
-        .hover(move |style| style.bg(colors.frame_hover))
-        .focus_visible(move |style| style.border_color(colors.select))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(icon(picture))
-        .when(wide, |item| {
-            item.child(div().flex_1().min_w_0().truncate().child(name))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if selected {
+            colors.text
+        } else {
+            colors.text.opacity(0.7)
         })
-        .when(!wide, |item| {
-            item.tooltip(move |_, cx| tooltip(label.clone(), cx))
+        .map(|tab| {
+            if selected {
+                tab.bg(colors.surface)
+            } else {
+                tab.hover(move |style| style.bg(colors.frame_hover))
+            }
+        })
+        .focus_visible(move |style| style.border_color(colors.select))
+        .child(icon(view.icon()).size(u(14.0)))
+        .when(space > Space::Icons, |tab| {
+            tab.child(div().flex_1().min_w_0().truncate().child(name))
+        })
+        // The view that a click just opened does not need its name again.
+        .when(!selected || space < Space::Full, |tab| {
+            tab.tooltip(move |_, cx| tooltip(hint.clone(), cx))
                 .tooltip_show_delay(TOOLTIP_DELAY)
         })
 }
 
-/// A line of a menu.
+/// A line of the data panel, with the state of the connection under the name.
 fn menu_item(
     id: impl Into<gpui::ElementId>,
     picture: Icon,
     name: SharedString,
+    state: &'static str,
     chosen: bool,
     cx: &App,
-) -> gpui::Stateful<gpui::Div> {
+) -> Stateful<gpui::Div> {
     let colors = theme(cx);
     div()
         .id(id)
-        .role(Role::MenuItemCheckBox)
         .aria_label(name.clone())
         .aria_selected(chosen)
+        .when(!state.is_empty(), |item| item.aria_description(state))
         .tab_index(0)
         .flex()
         .items_center()
         .gap(u(8.0))
-        .h(u(32.0))
+        .min_h(u(32.0))
         .px(u(8.0))
+        .py(u(3.0))
         .rounded(u(6.0))
         .border_1()
         .border_color(gpui::transparent_black())
         .body()
         .hover(move |style| style.bg(colors.hover))
         .focus_visible(move |style| style.border_color(colors.select))
-        .child(icon(picture))
-        .child(div().flex_1().min_w_0().truncate().child(name))
-        .when(chosen, |item| item.child(icon(Icon::Check)))
+        .child(icon(picture).size(u(14.0)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(div().truncate().child(name))
+                .when(!state.is_empty(), |text| {
+                    text.child(div().note().text_color(colors.text_2).child(state))
+                }),
+        )
+        .when(chosen, |item| item.child(icon(Icon::Check).size(u(14.0))))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_smaller_window_shows_less_of_the_title_bar() {
+        let spaces = [320.0, 480.0, 680.0, 1280.0].map(Space::of);
+        assert_eq!(
+            spaces,
+            [Space::Least, Space::Icons, Space::Short, Space::Full]
+        );
+    }
+
+    #[test]
+    fn a_position_leads_to_its_view() {
+        assert_eq!(View::at(1), Some(View::Dashboard));
+        assert_eq!(View::at(4), Some(View::Runs));
+        assert_eq!(View::at(5), None);
+        assert_eq!(View::at(LAST_VIEW), Some(View::Runs));
+        assert_eq!(View::at(0), None);
+    }
+
+    #[test]
+    fn the_views_go_around() {
+        assert_eq!(View::Dashboard.after(1), View::Map);
+        assert_eq!(View::Runs.after(1), View::Dashboard);
+        assert_eq!(View::Dashboard.after(VIEWS.len() - 1), View::Runs);
+    }
 
     #[test]
     fn a_notification_leads_to_its_run() {
