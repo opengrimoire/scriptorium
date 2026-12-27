@@ -35,9 +35,9 @@ const CNBV: Limit = Limit {
     }),
 };
 
-/// The SEC allows 10 requests per second.
+/// The SEC publishes its limit, 10 requests per second. This is 8, to stay clearly below it.
 const SEC: Limit = Limit {
-    shortest_wait: Seconds::millis(100),
+    shortest_wait: Seconds::millis(125),
     rest: None,
 };
 
@@ -286,6 +286,14 @@ mod tests {
         let estimate = pipeline.estimate(work, pipeline.wait, 0);
         assert_eq!(estimate.requests, 1394);
         assert!((21.0..23.0).contains(&(estimate.usual / 3600.0)));
+    }
+
+    #[test]
+    fn the_sec_stays_below_its_public_limit_with_a_fixed_wait() {
+        let mut pipeline = find("sec").pipeline;
+        assert!(!pipeline.wait.is_random());
+        pipeline.wait.from = Seconds::millis(100);
+        assert!(within(SEC, pipeline).is_err());
     }
 
     #[test]

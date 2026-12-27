@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use gpui::{
-    Anchor, AnyElement, AnyView, App, ClickEvent, Context, Div, ElementId, FocusHandle,
+    Anchor, AnyElement, AnyView, App, ClickEvent, Context, Deferred, Div, ElementId, FocusHandle,
     FontFeatures, FontWeight, IntoElement, ParentElement, Render, RenderOnce, Role, SharedString,
     Stateful, StyleRefinement, Toggled, Transformation, Window, anchored, deferred, div,
     percentage, point, prelude::*, px, svg,
@@ -12,7 +12,9 @@ use gpui::{
 use crate::assets::Icon;
 use crate::frame::{inside, round_as_window};
 use crate::language::texts;
-use crate::shell::{GoToView, NextControl, NextView, PreviousControl, PreviousView};
+use crate::shell::{
+    CloseApp, GoToView, NextControl, NextView, OpenSettings, PreviousControl, PreviousView,
+};
 use crate::theme::{font, t, theme, u};
 
 /// Time before a tooltip appears.
@@ -29,6 +31,12 @@ const MODAL_PART: f32 = 0.94;
 const MODAL: usize = 2;
 /// Layer of a menu, which can be on a dialog.
 const POPUP: usize = 3;
+/// A question is over everything, also over a popup.
+const QUESTION: usize = POPUP + 2;
+/// Width of a question.
+const QUESTION_WIDTH: f32 = 448.0;
+/// Height of the buttons of a question.
+const ANSWER: f32 = 48.0;
 /// Height of a row of a table.
 pub const ROW: f32 = 28.0;
 /// Space that the close button of a large dialog needs at the right of the first line.
@@ -141,6 +149,10 @@ pub enum Look {
     Beside,
     /// An action on the title bar, which is smaller.
     Frame,
+    /// An answer to a question, which is larger.
+    Answer,
+    /// The answer that does what the question says.
+    MainAnswer,
 }
 
 /// What a button shows for a while in place of its text. Its width stays the same, so each text has to
@@ -251,13 +263,15 @@ impl RenderOnce for Button {
         let selected = open || self.selected == Some(true);
         let hover = match self.look {
             Look::Frame => colors.frame_hover,
-            Look::Quiet | Look::Small | Look::Beside => colors.hover,
+            Look::Quiet | Look::Small | Look::Beside | Look::Answer => colors.hover,
             Look::Main => colors.accent.opacity(0.88),
+            Look::MainAnswer => colors.accent.opacity(0.9),
         };
         let (size, picture_size) = match self.look {
             Look::Frame | Look::Small => (SMALL_CONTROL, 14.0),
             Look::Beside => (SMALL_CONTROL, 12.0),
             Look::Main | Look::Quiet => (CONTROL, 16.0),
+            Look::Answer | Look::MainAnswer => (ANSWER, 16.0),
         };
         let label = self.label.clone();
         let has_tooltip = !matches!(self.look, Look::Small | Look::Beside);
@@ -298,12 +312,22 @@ impl RenderOnce for Button {
             .map(|button| {
                 if self.only_icon {
                     button.w(u(size))
+                } else if matches!(self.look, Look::Answer | Look::MainAnswer) {
+                    button.px(u(14.0)).font_weight(FontWeight::MEDIUM)
                 } else {
                     button.px(u(12.0))
                 }
             })
             .map(|button| match self.look {
                 Look::Main => button.bg(colors.accent).text_color(colors.on_accent),
+                Look::MainAnswer => button
+                    .border_color(colors.rule)
+                    .bg(colors.accent)
+                    .text_color(colors.on_accent),
+                Look::Answer => button
+                    .border_color(colors.rule)
+                    .bg(colors.dialog)
+                    .text_color(colors.text),
                 Look::Quiet if !self.only_icon && self.selected.is_none() => button
                     .border_color(colors.rule_strong)
                     .text_color(colors.text),
@@ -641,6 +665,63 @@ impl RenderOnce for Late {
     }
 }
 
+/// A question over everything else. Enter says yes, and the action to go back says no.
+pub fn question(
+    text: &'static str,
+    (no, yes): (&'static str, &'static str),
+    focus: &FocusHandle,
+    stay: impl Fn(&mut Window, &mut App) + Clone + 'static,
+    accept: impl Fn(&mut Window, &mut App) + Clone + 'static,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let texts = texts(cx);
+    let (stay_outside, accept_with_key) = (stay.clone(), accept.clone());
+    let panel = div()
+        .id("question")
+        .w(u(QUESTION_WIDTH))
+        .px(u(32.0))
+        .py(u(20.0))
+        .flex()
+        .flex_col()
+        .gap(u(20.0))
+        .capture_key_down(move |event, window, cx| {
+            if event.keystroke.key == "enter" {
+                cx.stop_propagation();
+                accept_with_key(window, cx);
+            }
+        })
+        .on_action(|_: &OpenSettings, _, _| {})
+        .on_action(|_: &CloseApp, _, _| {})
+        .child(div().section().child(text))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(u(8.0))
+                .child(
+                    Button::new("no", format!("{no} ({})", texts.escape_key))
+                        .look(Look::Answer)
+                        .on_press(move |_, window, cx| stay(window, cx)),
+                )
+                .child(
+                    Button::new("yes", format!("{yes} ({})", texts.enter_key))
+                        .look(Look::MainAnswer)
+                        .on_press(move |_, window, cx| accept(window, cx)),
+                ),
+        );
+    layer(
+        text,
+        focus,
+        panel,
+        move |_, window, cx| stay_outside(window, cx),
+        window,
+        cx,
+    )
+    .with_priority(QUESTION)
+    .into_any_element()
+}
+
 /// A panel in the middle of the window that keeps the focus inside. A press outside of it closes it.
 pub fn modal(
     label: impl Into<SharedString>,
@@ -650,6 +731,20 @@ pub fn modal(
     window: &Window,
     cx: &App,
 ) -> AnyElement {
+    layer(label, focus, panel, close, window, cx)
+        .with_priority(MODAL)
+        .into_any_element()
+}
+
+/// A panel in the middle of the window, over the views. The priority says what is over what.
+fn layer(
+    label: impl Into<SharedString>,
+    focus: &FocusHandle,
+    panel: Stateful<Div>,
+    close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    window: &Window,
+    cx: &App,
+) -> Deferred {
     let colors = theme(cx);
     let inside = inside(window);
     let (next, previous) = (focus.clone(), focus.clone());
@@ -693,8 +788,6 @@ pub fn modal(
                 ),
         ),
     )
-    .with_priority(MODAL)
-    .into_any_element()
 }
 
 /// Where a popup opens, next to its control.

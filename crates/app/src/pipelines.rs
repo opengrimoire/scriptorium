@@ -485,6 +485,17 @@ fn toward(from: Point<Pixels>, to: Point<Pixels>, distance: Pixels) -> Point<Pix
     point(part(from.x, to.x), part(from.y, to.y))
 }
 
+/// The title of a table, with its explanation.
+fn title(name: &'static str, help: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(u(4.0))
+        .pb(u(4.0))
+        .child(div().section().child(name))
+        .child(help)
+}
+
 /// The waits and what stops the script.
 fn limits(pipeline: &Pipeline, cx: &App) -> Div {
     let colors = theme(cx);
@@ -496,20 +507,17 @@ fn limits(pipeline: &Pipeline, cx: &App) -> Div {
         texts.stop_connection,
         texts.stop_disk,
     ];
+    let wait_help = if pipeline.wait.is_random() {
+        texts.wait_help
+    } else {
+        texts.fixed_wait_help
+    };
     div()
+        .child(title(texts.waits, help("wait-help", wait_help, cx)))
         .child(
-            fact(
-                texts.before_request,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(u(4.0))
-                    .child(language.range(pipeline.wait, 1))
-                    .child(help("wait-help", texts.wait_help, cx)),
-                cx,
-            )
-            .border_b_1()
-            .border_color(colors.rule),
+            fact(texts.before_request, language.range(pipeline.wait, 1), cx)
+                .border_b_1()
+                .border_color(colors.rule),
         )
         .children(pipeline.rest.map(|rest| {
             fact(
@@ -542,7 +550,7 @@ fn times(catalog: &Catalog, source: &Source, cx: &App) -> Div {
     let texts = texts(cx);
     let language = language(cx);
     let pool = pool(catalog, source);
-    let random = source.pipeline.wait.from != source.pipeline.wait.to;
+    let random = source.pipeline.wait.is_random();
     let cells = |row: Div, texts: [String; 4]| {
         let last = texts.len() - 1;
         row.flex()
@@ -594,15 +602,10 @@ fn times(catalog: &Catalog, source: &Source, cx: &App) -> Div {
         )
     });
     div()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(u(4.0))
-                .pb(u(4.0))
-                .child(div().section().child(texts.workload))
-                .child(help("time-help", texts.time_help, cx)),
-        )
+        .child(title(
+            texts.workload,
+            help("time-help", texts.time_help, cx),
+        ))
         .child(
             cells(
                 div().note().text_color(colors.text_2),

@@ -41,8 +41,8 @@ use gpui::{
 use crate::assets::{Assets, load_fonts};
 use crate::settings::{Place, Settings, SettingsFile};
 use crate::shell::{
-    Back, GoToView, LAST_VIEW, NextControl, NextView, OpenSettings, PreviousControl, PreviousView,
-    Quit, Shell, ToggleTheme, ZoomIn, ZoomOut, ZoomReset, apply_language, run_of_tag,
+    Back, CloseApp, GoToView, LAST_VIEW, NextControl, NextView, OpenSettings, PreviousControl,
+    PreviousView, Quit, Shell, ToggleTheme, ZoomIn, ZoomOut, ZoomReset, apply_language, run_of_tag,
 };
 use crate::store::Store;
 
@@ -50,7 +50,7 @@ use crate::store::Store;
 const APP_ID: &str = "org.opengrimoire.scriptorium";
 /// Name of the app for the system.
 const APP_NAME: &str = "Scriptorium";
-/// First and smallest size of the window.
+/// Size of the window when it is not maximized, and its smallest size. It opens maximized.
 const WINDOW: ((f32, f32), (f32, f32)) = ((1280.0, 800.0), (960.0, 600.0));
 
 /// A key together with the main key of the system.
@@ -82,6 +82,8 @@ fn keys() -> Vec<KeyBinding> {
         KeyBinding::new(main_key!("shift-="), ZoomIn, None),
         KeyBinding::new(main_key!("-"), ZoomOut, None),
         KeyBinding::new(main_key!("0"), ZoomReset, None),
+        KeyBinding::new(main_key!("shift-w"), CloseApp, None),
+        KeyBinding::new(main_key!("w"), CloseApp, None),
         KeyBinding::new(main_key!("q"), Quit, None),
         KeyBinding::new("ctrl-tab", NextView, None),
         KeyBinding::new("ctrl-shift-tab", PreviousView, None),
@@ -183,7 +185,7 @@ fn start(settings: Settings, file: Option<SettingsFile>, cx: &mut App) {
     let scale = cx.text_scale_factor();
     let bounds = Bounds::centered(None, size(px(width * scale), px(height * scale)), cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(WindowBounds::Maximized(bounds)),
         titlebar: Some(TitlebarOptions {
             title: Some(APP_NAME.into()),
             appears_transparent: true,

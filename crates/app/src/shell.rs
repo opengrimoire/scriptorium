@@ -21,14 +21,14 @@ use crate::plan::PlanEvent;
 use crate::preferences::{Preferences, PreferencesEvent, change};
 use crate::report::ReportView;
 use crate::runs::{RunsEvent, RunsView};
-use crate::scroll::{Area, Scroll, scroll_with_key};
+use crate::scroll::{Area, Glide, Scroll, scroll_with_key};
 use crate::settings::Place;
 use crate::steps::{Spot, Step};
 use crate::store::{Link, Store, StoreEvent};
 use crate::theme::{Appearance, Percent, ROOT, ZOOMS, apply, font, set_text_size, theme, u};
 use crate::ui::{
     Button, Late, Look, POPUP_EDGE, POPUP_SPACE, SMALL_CONTROL, Side, TOOLTIP_DELAY, TextStyles,
-    focus_next_inside, focus_previous_inside, help, icon, large_dialog, popup, tooltip,
+    focus_next_inside, focus_previous_inside, help, icon, large_dialog, popup, question, tooltip,
 };
 
 actions!(
@@ -54,7 +54,9 @@ actions!(
         ZoomOut,
         /// Goes back to the usual size.
         ZoomReset,
-        /// Closes the app.
+        /// Asks if the app closes.
+        CloseApp,
+        /// Closes the app at once.
         Quit,
     ]
 );
@@ -240,6 +242,13 @@ struct OpenDialog {
     before: Option<FocusHandle>,
 }
 
+/// The question to close the app while it is open.
+struct OpenQuestion {
+    focus: FocusHandle,
+    /// What had the focus before.
+    before: Option<FocusHandle>,
+}
+
 /// The root of the window.
 pub struct Shell {
     store: Entity<Store>,
@@ -254,6 +263,10 @@ pub struct Shell {
     pointed: Option<View>,
     /// The settings, over everything.
     preferences: Option<OpenPreferences>,
+    /// The question to close the app, over the settings too.
+    closing: Option<OpenQuestion>,
+    /// What still scrolls.
+    glide: Glide,
     /// The panel of the data is open.
     places: bool,
     places_focus: FocusHandle,
@@ -308,6 +321,8 @@ impl Shell {
             dialog: None,
             pointed: None,
             preferences: None,
+            closing: None,
+            glide: Glide::default(),
             places: false,
             places_focus: cx.focus_handle(),
             places_scroll: ScrollHandle::new(),
@@ -316,12 +331,19 @@ impl Shell {
         };
         shell.apply_theme(window.appearance(), cx);
         window.focus(&shell.focus, cx);
+        let this = cx.weak_entity();
+        // The system can ask to close the window too.
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| this.ask_to_close(&CloseApp, window, cx))
+                .is_err()
+        });
         shell
     }
 
     /// Goes to a view.
     pub fn go_to(&mut self, view: View, cx: &mut Context<Self>) {
         self.view = view;
+        self.glide.stop();
         self.drop_dialog(cx);
         self.places = false;
         cx.notify();
@@ -378,6 +400,7 @@ impl Shell {
         let Some(next) = next else {
             return;
         };
+        self.glide.stop();
         if !dialog.content.fits(&next) {
             let kept = dialog.kept.take().filter(|kept| kept.fits(&next));
             let content = kept.unwrap_or_else(|| {
@@ -420,7 +443,7 @@ impl Shell {
 
     /// Uses the arrows that no control needed.
     fn key_pressed(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let is_covered = self.preferences.is_some() || self.places;
+        let is_covered = self.closing.is_some() || self.preferences.is_some() || self.places;
         let on_quarter = !is_covered
             && self
                 .dialog
@@ -431,8 +454,7 @@ impl Shell {
             Some(Arrow::Go(step)) => self.step(&step, window, cx),
             Some(Arrow::Scroll(direction)) => {
                 let areas = self.areas(cx);
-                scroll_with_key(&areas, direction, window, cx);
-                cx.notify();
+                scroll_with_key(&self.glide, &areas, direction, cx.entity_id(), window);
             }
             None => return,
         }
@@ -441,6 +463,9 @@ impl Shell {
 
     /// What scrolls with the keys: only what is over everything else.
     fn areas(&self, cx: &mut Context<Self>) -> Vec<Area> {
+        if self.closing.is_some() {
+            return Vec::new();
+        }
         if let Some(open) = &self.preferences {
             return open.view.read(cx).areas();
         }
@@ -461,7 +486,7 @@ impl Shell {
     /// Tells the map that the focus moved with the keys. A dialog gives the focus back to the map,
     /// so what happens inside it does not count.
     fn focus_moved(&self, window: &Window, cx: &mut Context<Self>) {
-        if self.dialog.is_some() || self.preferences.is_some() {
+        if self.dialog.is_some() || self.preferences.is_some() || self.closing.is_some() {
             return;
         }
         self.map.update(cx, |map, cx| map.focus_moved(window, cx));
@@ -471,6 +496,7 @@ impl Shell {
         let focus = cx.focus_handle();
         let before = window.focused(cx);
         window.focus(&focus, cx);
+        self.glide.stop();
         self.dialog = Some(OpenDialog {
             content,
             focus,
@@ -497,7 +523,29 @@ impl Shell {
         apply(self.store.read(cx).settings().appearance, system, cx);
     }
 
+    fn ask_to_close(&mut self, _: &CloseApp, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing.is_some() {
+            return;
+        }
+        let focus = cx.focus_handle();
+        let before = window.focused(cx);
+        window.focus(&focus, cx);
+        self.closing = Some(OpenQuestion { focus, before });
+        self.glide.stop();
+        cx.notify();
+    }
+
+    fn stay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = self.closing.take() {
+            window.focus(open.before.as_ref().unwrap_or(&self.focus), cx);
+            cx.notify();
+        }
+    }
+
     fn back(&mut self, _: &Back, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing.is_some() {
+            return self.stay(window, cx);
+        }
         if self.preferences.is_some() {
             return self.close_preferences(window, cx);
         }
@@ -651,6 +699,7 @@ impl Render for Shell {
             .on_action(cx.listener(Self::back))
             .on_action(cx.listener(Self::toggle_theme))
             .on_action(cx.listener(Self::toggle_settings))
+            .on_action(cx.listener(Self::ask_to_close))
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
                 this.zoom(|zoom| zoom.larger(ZOOMS), window, cx);
             }))
@@ -681,14 +730,35 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(Self::step))
             .on_key_down(cx.listener(Self::key_pressed))
+            .child(self.glide.wheel())
             .child(frame(content, window, cx))
             .children(dialog)
             .children(self.preferences.as_ref().map(|open| open.view.clone()))
+            .children(self.closing(window, cx))
     }
 }
 
 /// Parts of the window.
 impl Shell {
+    fn closing(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let open = self.closing.as_ref()?;
+        let texts = texts(cx);
+        let this = cx.weak_entity();
+        let stay = move |window: &mut Window, cx: &mut App| {
+            // The window can be closed already.
+            let _ = this.update(cx, |this, cx| this.stay(window, cx));
+        };
+        Some(question(
+            texts.close_app,
+            (texts.stay, texts.close),
+            &open.focus,
+            stay,
+            |window, _| window.remove_window(),
+            window,
+            cx,
+        ))
+    }
+
     fn dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let dialog = self.dialog.as_ref()?;
         let (label, content) = match &dialog.content {

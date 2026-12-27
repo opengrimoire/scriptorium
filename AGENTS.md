@@ -72,7 +72,7 @@ Scriptorium does that work once, in the open:
 
 - **An agent never sends a request to a source unless the maintainer asks for it.** This includes a small test, or a check whether a block ended. Before a run, say how many requests it needs and why.
 - **Never delete a downloaded original without the maintainer's confirmation.** Each one cost a request to a public server. Save it as soon as it arrives, unchanged.
-- Send one request at a time to each source, never from two processes. Wait a random time between requests, never less than the limit of the source. When in doubt, wait longer. Do not weaken a limit without the maintainer's approval.
+- Send one request at a time to each source, never from two processes. The code enforces the shortest wait of each source. If the source publishes its limit, the shortest wait stays clearly below that rate, and the wait can be fixed (SEC: 0.125 seconds, when 10 requests per second are allowed). If it does not, the wait is random: the code suggests a longest wait, and the person can choose another one. When in doubt, wait longer. Do not weaken a limit without the maintainer's approval.
 - Look for the path with the fewest requests before you write a script. Never request the same thing twice.
 - A block, a captcha or an unexpected answer stops the run and shows what happened. Do not retry. The maintainer decides when to continue.
 - Do not bypass a block, login or captcha, and do not pretend to be a person or a browser. Use an honest client name.

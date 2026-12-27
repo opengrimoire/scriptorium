@@ -98,6 +98,14 @@ pub struct Wait {
     pub to: Seconds,
 }
 
+impl Wait {
+    /// Whether the wait changes from one request to the next.
+    #[must_use]
+    pub fn is_random(self) -> bool {
+        self.from != self.to
+    }
+}
+
 /// A long pause after a number of requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
