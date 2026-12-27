@@ -41,8 +41,8 @@ use gpui::{
 use crate::assets::{Assets, load_fonts};
 use crate::settings::{Place, Settings, SettingsFile};
 use crate::shell::{
-    Back, GoToView, LAST_VIEW, NextControl, NextView, OpenSettings, PreviousControl, PreviousView,
-    Quit, Shell, ToggleTheme, ZoomIn, ZoomOut, ZoomReset, apply_language, run_of_tag,
+    Back, CloseApp, GoToView, LAST_VIEW, NextControl, NextView, OpenSettings, PreviousControl,
+    PreviousView, Quit, Shell, ToggleTheme, ZoomIn, ZoomOut, ZoomReset, apply_language, run_of_tag,
 };
 use crate::store::Store;
 
@@ -82,6 +82,8 @@ fn keys() -> Vec<KeyBinding> {
         KeyBinding::new(main_key!("shift-="), ZoomIn, None),
         KeyBinding::new(main_key!("-"), ZoomOut, None),
         KeyBinding::new(main_key!("0"), ZoomReset, None),
+        KeyBinding::new(main_key!("shift-w"), CloseApp, None),
+        KeyBinding::new(main_key!("w"), CloseApp, None),
         KeyBinding::new(main_key!("q"), Quit, None),
         KeyBinding::new("ctrl-tab", NextView, None),
         KeyBinding::new("ctrl-shift-tab", PreviousView, None),

@@ -8,6 +8,7 @@ use gpui::{
 
 use crate::assets::Icon;
 use crate::language::texts;
+use crate::shell::CloseApp;
 use crate::theme::{theme, u};
 use crate::ui::{SMALL_CONTROL, TOOLTIP_DELAY, icon, tooltip};
 
@@ -229,7 +230,7 @@ pub fn window_buttons(window: &Window, cx: &App) -> Div {
                 WindowControlArea::Close,
                 cx,
             )
-            .on_click(|_, window, _| window.remove_window()),
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(CloseApp), cx)),
         )
 }
 

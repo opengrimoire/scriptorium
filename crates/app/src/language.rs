@@ -231,6 +231,11 @@ texts! {
     maximize: "Maximize", "Maximizar";
     restore: "Restore", "Restaurar";
     close: "Close", "Cerrar";
+    close_app: "Close the app?", "¿Cerrar la app?";
+    stay: "Stay", "Quedarse";
+    // Names of keys.
+    escape_key: "Esc", "Esc";
+    enter_key: "Enter", "Enter";
     help: "Explanation", "Explicación";
     // Settings.
     settings: "Settings", "Ajustes";

@@ -2,13 +2,15 @@
 //!
 //! A scrollbar is over the margin of its area and takes no space, so nothing moves when it appears.
 
+use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{
     Along, App, Axis, Bounds, DispatchPhase, Div, ElementId, Entity, EntityId, Hitbox,
     HitboxBehavior, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollEvent, ScrollHandle, Stateful, StyleRefinement, UniformListScrollHandle,
-    Window, canvas, div, fill, prelude::*, px,
+    Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, ScrollHandle, Stateful,
+    StyleRefinement, UniformListScrollHandle, Window, canvas, div, fill, point, prelude::*, px,
 };
 
 use crate::grid::Direction;
@@ -26,6 +28,10 @@ const SHORTEST: f32 = 24.0;
 const LEAST: f32 = 2.0;
 /// How far a key scrolls.
 const KEY_STEP: f32 = 48.0;
+/// How fast a movement slows down: in this time, in seconds, it does about two thirds of what is left.
+const EASE: f32 = 0.05;
+/// A movement ends when less than this is left.
+const REST: f32 = 0.5;
 /// How much of the text color a floating thumb has.
 const FLOATING: f32 = 0.22;
 /// The same, under the pointer.
@@ -158,8 +164,165 @@ impl Area {
     }
 }
 
+/// What a movement scrolls.
+#[derive(Clone)]
+enum Moved {
+    /// What is under the pointer, as the wheel does.
+    UnderPointer,
+    /// An area, from a place. An area with steps does not say the exact place.
+    Area {
+        area: Area,
+        axis: Axis,
+        place: f32,
+        view: EntityId,
+    },
+}
+
+/// A movement that did not end yet.
+struct Motion {
+    moved: Moved,
+    left: Point<f32>,
+    last: Instant,
+}
+
+/// What is left after another step. A step to the other side does not wait for the one before.
+fn joined(left: f32, more: f32) -> f32 {
+    if left * more < 0.0 { more } else { left + more }
+}
+
+/// The part of a movement for a time in seconds.
+fn part(left: f32, seconds: f32) -> f32 {
+    if left.abs() < REST {
+        left
+    } else {
+        left * (1.0 - (-seconds / EASE).exp())
+    }
+}
+
+/// Makes the steps of the wheel and of the keys smooth. A touchpad is smooth already.
+#[derive(Clone, Default)]
+pub struct Glide(Rc<RefCell<Option<Motion>>>);
+
+impl Glide {
+    /// Forgets what is left.
+    pub fn stop(&self) {
+        self.0.take();
+    }
+
+    /// Takes the steps of the wheel before anything else. It has to come before everything that scrolls.
+    pub fn wheel(&self) -> impl IntoElement + use<> {
+        let glide = self.clone();
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                let line = window.line_height();
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && !event.delta.precise() {
+                        cx.stop_propagation();
+                        let more = event.delta.pixel_delta(line).map(f32::from);
+                        glide.push(Moved::UnderPointer, more, window);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
+    /// Adds a step to the movement.
+    fn push(&self, moved: Moved, more: Point<f32>, window: &Window) {
+        let mut motion = self.0.borrow_mut();
+        if let Some(motion) = motion.as_mut() {
+            // It waits for a frame already.
+            let goes_on = matches!(
+                (&motion.moved, &moved),
+                (Moved::UnderPointer, Moved::UnderPointer)
+            );
+            motion.left = if goes_on {
+                point(joined(motion.left.x, more.x), joined(motion.left.y, more.y))
+            } else {
+                more
+            };
+            motion.moved = moved;
+            return;
+        }
+        *motion = Some(Motion {
+            moved,
+            left: more,
+            last: Instant::now(),
+        });
+        drop(motion);
+        self.wait(window);
+    }
+
+    /// How much is left in an axis of a movement that a key started.
+    fn left_of_key(&self, axis: Axis) -> f32 {
+        match self.0.borrow().as_ref() {
+            Some(Motion {
+                moved: Moved::Area { axis: same, .. },
+                left,
+                ..
+            }) if *same == axis => left.along(axis),
+            _ => 0.0,
+        }
+    }
+
+    fn wait(&self, window: &Window) {
+        let glide = self.clone();
+        window.on_next_frame(move |window, cx| glide.advance(window, cx));
+    }
+
+    /// Does the part of this frame.
+    fn advance(&self, window: &mut Window, cx: &mut App) {
+        // Nothing can hold the movement while the views scroll.
+        let Some(mut motion) = self.0.take() else {
+            return;
+        };
+        let now = Instant::now();
+        let seconds = now.duration_since(motion.last).as_secs_f32();
+        let step = if cx.reduce_motion() {
+            motion.left
+        } else {
+            motion.left.map(|left| part(left, seconds))
+        };
+        motion.last = now;
+        motion.left -= step;
+        match &mut motion.moved {
+            Moved::UnderPointer => {
+                let event = ScrollEvent {
+                    position: window.mouse_position(),
+                    delta: ScrollDelta::Pixels(step.map(px)),
+                    modifiers: window.modifiers(),
+                    ..ScrollEvent::default()
+                };
+                window.dispatch_event(PlatformInput::Scroll(event), cx);
+            }
+            Moved::Area {
+                area,
+                axis,
+                place,
+                view,
+            } => {
+                *place += step.along(*axis);
+                area.scroll_to(*axis, *place, cx);
+                cx.notify(*view);
+            }
+        }
+        if motion.left != Point::default() {
+            self.0.replace(Some(motion));
+            self.wait(window);
+        }
+    }
+}
+
 /// Scrolls with a key: the area under the pointer, or else the first one that has more to show in that direction.
-pub fn scroll_with_key(areas: &[Area], direction: Direction, window: &Window, cx: &mut App) {
+pub fn scroll_with_key(
+    glide: &Glide,
+    areas: &[Area],
+    direction: Direction,
+    view: EntityId,
+    window: &Window,
+) {
     let (axis, sign) = match direction {
         Direction::Up => (Axis::Vertical, -1.0),
         Direction::Down => (Axis::Vertical, 1.0),
@@ -180,8 +343,16 @@ pub fn scroll_with_key(areas: &[Area], direction: Direction, window: &Window, cx
     }
     if let Some((area, extent)) = found {
         let step = KEY_STEP * (window.rem_size() / px(ROOT));
-        let scrolled = (extent.scrolled + sign * step).clamp(0.0, extent.range);
-        area.scroll_to(axis, scrolled, cx);
+        let place = extent.scrolled;
+        let more = joined(glide.left_of_key(axis), sign * step);
+        let more = (place + more).clamp(0.0, extent.range) - place;
+        let moved = Moved::Area {
+            area: area.clone(),
+            axis,
+            place,
+            view,
+        };
+        glide.push(moved, Point::default().apply_along(axis, |_| more), window);
     }
 }
 
@@ -570,6 +741,30 @@ impl RenderOnce for Scroll {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_movement_slows_down_and_arrives() {
+        let frame = 1.0 / 60.0;
+        let (mut left, mut done, mut before) = (KEY_STEP, 0.0, f32::INFINITY);
+        let mut frames = 0;
+        while left != 0.0 {
+            let step = part(left, frame);
+            assert!(step > 0.0 && (step < before || step == left));
+            before = step;
+            left -= step;
+            done += step;
+            frames += 1;
+        }
+        assert!((done - KEY_STEP).abs() < 0.01);
+        assert!((5..30).contains(&frames));
+    }
+
+    #[test]
+    fn a_step_to_the_other_side_starts_at_once() {
+        assert_eq!(joined(30.0, 48.0), 78.0);
+        assert_eq!(joined(30.0, -48.0), -48.0);
+        assert_eq!(joined(0.0, -48.0), -48.0);
+    }
 
     #[test]
     fn a_thumb_shows_the_visible_part() {
