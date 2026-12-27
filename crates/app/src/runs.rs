@@ -11,17 +11,16 @@ use gpui::{
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use scriptorium_protocol::{
-    Ask, Catalog, Command, Entry, Event, FailureKind, Reply, ReportKey, Run, RunId, RunState,
-    Source, StopReason, Target,
+    Ask, Catalog, Command, Entry, Event, FailureKind, Order, Reply, ReportKey, Run, RunId,
+    RunState, Source, StopReason, Target,
 };
 
 use crate::assets::Icon;
 use crate::language::{Language, REQUESTS, Texts, group, language, size, texts};
-use crate::plan::{PlanEvent, PlanView};
-use crate::scroll::{Scroll, Scrollbar};
+use crate::scroll::Scrollbar;
 use crate::store::Store;
 use crate::theme::{Theme, theme, u};
-use crate::ui::{Button, Look, PANEL, ROW, TOOLTIP_DELAY, TextStyles, in_the_middle, warning};
+use crate::ui::{Button, Look, ROW, TOOLTIP_DELAY, TextStyles, in_the_middle, warning};
 
 /// Width of the list of runs.
 const LIST: f32 = 248.0;
@@ -36,12 +35,13 @@ const TICK: Duration = Duration::from_secs(1);
 pub enum RunsEvent {
     /// The person wants to see a report.
     Open(ReportKey),
+    /// The person wants to continue a run that stopped.
+    Continue(RunId, Order),
 }
 
 /// The view.
 pub struct RunsView {
     store: Entity<Store>,
-    plan: Entity<PlanView>,
     /// The run that the person reads. Without a choice, it is the newest one.
     chosen: Option<RunId>,
     /// The log of that run, with the oldest entry first.
@@ -50,38 +50,28 @@ pub struct RunsView {
     log_of: Option<RunId>,
     log_task: Option<Task<()>>,
     log_failure: Option<FailureKind>,
-    /// The person wants to continue the run.
-    continues: bool,
     telling: Option<Task<()>>,
     tick: Option<Task<()>>,
     list: UniformListScrollHandle,
     rows: UniformListScrollHandle,
-    _changes: [Subscription; 2],
+    _changes: Subscription,
 }
 
 impl EventEmitter<RunsEvent> for RunsView {}
 
 impl RunsView {
     pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
-        let plan = cx.new(|cx| PlanView::new(store.clone(), cx));
-        let changes = [
-            cx.observe(&store, |this, _, cx| {
-                this.read_log(cx);
-                cx.notify();
-            }),
-            cx.subscribe(&plan, |this, _, event, cx| match event {
-                PlanEvent::Started(run) => this.choose(*run, cx),
-            }),
-        ];
+        let changes = cx.observe(&store, |this, _, cx| {
+            this.read_log(cx);
+            cx.notify();
+        });
         let mut view = Self {
             store,
-            plan,
             chosen: None,
             log: Rc::default(),
             log_of: None,
             log_task: None,
             log_failure: None,
-            continues: false,
             telling: None,
             tick: None,
             list: UniformListScrollHandle::new(),
@@ -95,19 +85,8 @@ impl RunsView {
     /// Shows a run.
     pub fn choose(&mut self, run: RunId, cx: &mut Context<Self>) {
         self.chosen = Some(run);
-        self.continues = false;
         self.read_log(cx);
         cx.notify();
-    }
-
-    /// Closes the plan. Returns false if there was none.
-    pub fn go_back(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.plan.update(cx, PlanView::go_back) {
-            return true;
-        }
-        let had = std::mem::take(&mut self.continues);
-        cx.notify();
-        had
     }
 
     fn run<'a>(&self, cx: &'a App) -> Option<&'a Run> {
@@ -189,12 +168,7 @@ impl RunsView {
 
 /// The report of a target, if it is here.
 fn report_of(catalog: &Catalog, source: &str, target: &Target) -> Option<ReportKey> {
-    let company = catalog
-        .regions
-        .iter()
-        .filter(|region| region.source == source)
-        .flat_map(|region| &region.companies)
-        .find(|company| company.id == target.company)?;
+    let company = catalog.company(source, &target.company)?;
     let report = company.reports_of(target.quarter).next()?;
     Some(ReportKey {
         source: source.to_owned(),
@@ -206,11 +180,7 @@ fn report_of(catalog: &Catalog, source: &str, target: &Target) -> Option<ReportK
 /// The name of a target, such as `Walmex 2024-Q3`.
 fn name_of(catalog: Option<&Catalog>, source: &str, target: &Target) -> String {
     let name = catalog
-        .into_iter()
-        .flat_map(|catalog| &catalog.regions)
-        .filter(|region| region.source == source)
-        .flat_map(|region| &region.companies)
-        .find(|company| company.id == target.company)
+        .and_then(|catalog| catalog.company(source, &target.company))
         .map_or(target.company.as_str(), |company| company.name.as_str());
     format!("{name} {}", target.quarter)
 }
@@ -260,37 +230,6 @@ impl Render for RunsView {
             .flex()
             .child(self.list(run.id, cx))
             .child(self.detail(&run, cx))
-            .when(self.continues, |view| {
-                view.child(
-                    Scroll::new(
-                        "continue-scroll",
-                        div()
-                            .id("continue-panel")
-                            .px(u(20.0))
-                            .py(u(12.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .pb(u(8.0))
-                                    .child(div().section().child(texts.continue_rest))
-                                    .child(
-                                        Button::icon("close-continue", Icon::Close, texts.close)
-                                            .on_press(cx.listener(|this, _, _, cx| {
-                                                this.go_back(cx);
-                                            })),
-                                    ),
-                            )
-                            .child(self.plan.clone()),
-                    )
-                    .w(u(PANEL))
-                    .flex_none()
-                    .h_full()
-                    .border_l_1()
-                    .border_color(colors.rule),
-                )
-            })
     }
 }
 
@@ -475,17 +414,13 @@ impl RunsView {
                                         })),
                                 )
                             })
-                            .when(can_continue && !self.continues, |bar| {
+                            .when(can_continue, |bar| {
                                 let order = run.plan.order.clone();
                                 bar.child(
                                     Button::new("continue", texts.continue_rest)
                                         .with_icon(Icon::Start)
-                                        .on_press(cx.listener(move |this, _, _, cx| {
-                                            this.continues = true;
-                                            this.plan.update(cx, |plan, cx| {
-                                                plan.continue_run(id, &order, cx);
-                                            });
-                                            cx.notify();
+                                        .on_press(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(RunsEvent::Continue(id, order.clone()));
                                         })),
                                 )
                             }),

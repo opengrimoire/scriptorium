@@ -1,8 +1,8 @@
 //! A plan before it runs: what it gets, how long it takes, and the question before it starts.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, IntoElement,
-    ParentElement, Render, Role, Styled, Subscription, Task, Window, div, prelude::*,
+    App, Context, Entity, EventEmitter, FocusHandle, IntoElement, ParentElement, Render, Role,
+    Styled, Subscription, Task, Window, div, prelude::*,
 };
 use scriptorium_protocol::{
     Ask, Estimate, Failure, FailureKind, Order, Plan, Practice, Reply, RunId, ScriptState, Seconds,
@@ -13,7 +13,7 @@ use crate::assets::Icon;
 use crate::language::{group, language, texts};
 use crate::store::Store;
 use crate::theme::{theme, u};
-use crate::ui::{Button, Look, TextStyles, checkbox, dialog, fact, help, icon, warning};
+use crate::ui::{Button, Look, TextStyles, checkbox, fact, help, icon, warning};
 
 /// Seconds that one press of a stepper changes, for a source with long waits.
 const LONG_STEP: u32 = 5;
@@ -25,6 +25,7 @@ const LONG_WAIT: Seconds = Seconds::whole(10);
 const LONGEST_WAIT: Seconds = Seconds::whole(600);
 
 /// What happened with the plan.
+#[derive(Clone, Copy, Debug)]
 pub enum PlanEvent {
     /// The run started.
     Started(RunId),
@@ -53,7 +54,8 @@ pub struct PlanView {
     stage: Stage,
     /// Why the last start did not work.
     refused: Option<FailureKind>,
-    dialog_focus: FocusHandle,
+    /// The keys stay here when a control disappears.
+    focus: FocusHandle,
     _changes: Subscription,
 }
 
@@ -72,7 +74,7 @@ impl PlanView {
             order: None,
             stage: Stage::Empty,
             refused: None,
-            dialog_focus: cx.focus_handle(),
+            focus: cx.focus_handle(),
             _changes: changes,
         }
     }
@@ -135,14 +137,20 @@ impl PlanView {
         self.ask(cx);
     }
 
+    /// Returns true if there is nothing to plan.
+    pub fn is_empty(&self) -> bool {
+        self.order.is_none()
+    }
+
     /// Closes the question. Returns false if there was none.
-    pub fn go_back(&mut self, cx: &mut Context<Self>) -> bool {
+    pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !matches!(self.stage, Stage::Confirming { .. }) {
             return false;
         }
         if let Stage::Confirming { plan, .. } = std::mem::replace(&mut self.stage, Stage::Empty) {
             self.stage = Stage::Ready(plan);
         }
+        window.focus(&self.focus, cx);
         cx.notify();
         true
     }
@@ -199,11 +207,11 @@ impl PlanView {
             },
             other => other,
         };
-        window.focus(&self.dialog_focus, cx);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    fn start(&mut self, cx: &mut Context<Self>) {
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Stage::Confirming { plan, understood } =
             std::mem::replace(&mut self.stage, Stage::Empty)
         else {
@@ -238,6 +246,7 @@ impl PlanView {
             });
         });
         self.stage = Stage::Starting { plan, _task: task };
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 }
@@ -286,8 +295,12 @@ fn stepped(wait: Wait, shortest: Seconds, is_from: bool, up: bool) -> Wait {
 }
 
 impl Render for PlanView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = div().flex().flex_col().gap(u(12.0));
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = div()
+            .track_focus(&self.focus)
+            .flex()
+            .flex_col()
+            .gap(u(12.0));
         let Some(order) = self.order.clone() else {
             return view;
         };
@@ -296,7 +309,6 @@ impl Render for PlanView {
         };
         let colors = theme(cx);
         let texts = texts(cx);
-        let view = view.pt(u(12.0)).border_t_1().border_color(colors.rule);
         // Without a script there is nothing to choose, so the reason is enough.
         if !matches!(source.script, ScriptState::Working) {
             return match &self.stage {
@@ -308,6 +320,9 @@ impl Render for PlanView {
                 })),
                 _ => view,
             };
+        }
+        if let Stage::Confirming { plan, understood } = &self.stage {
+            return view.child(question(plan, *understood, &source, cx));
         }
         let plan = self.plan().cloned();
         let problem = match &self.stage {
@@ -346,94 +361,77 @@ impl Render for PlanView {
                     .disabled(!can_start)
                     .on_press(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
             )
-            .children(self.question(&source, window, cx))
     }
 }
 
-impl PlanView {
-    /// The question before a run starts.
-    fn question(
-        &self,
-        source: &Source,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let Stage::Confirming { plan, understood } = &self.stage else {
-            return None;
-        };
-        let understood = *understood;
-        let colors = theme(cx);
-        let texts = texts(cx);
-        let language = language(cx);
-        let practice = plan.order.practice.is_some();
-        let content = div()
-            .flex()
-            .flex_col()
-            .gap(u(16.0))
-            .child(div().section().child(language.of(&source.name)))
-            .child(facts(Some(plan), source, cx))
-            .child(
-                div()
-                    .flex()
-                    .gap(u(8.0))
-                    .body()
-                    .child(
-                        icon(if practice {
-                            Icon::Practice
-                        } else {
-                            Icon::Warning
-                        })
-                        .mt(u(2.0))
-                        .text_color(colors.caution),
-                    )
-                    .child(div().flex_1().min_w_0().child(if practice {
-                        texts.invented
+/// The question before a run starts. It takes the place of the plan.
+fn question(
+    plan: &Plan,
+    understood: bool,
+    source: &Source,
+    cx: &mut Context<PlanView>,
+) -> impl IntoElement + use<> {
+    let colors = theme(cx);
+    let texts = texts(cx);
+    let language = language(cx);
+    let practice = plan.order.practice.is_some();
+    div()
+        .flex()
+        .flex_col()
+        .gap(u(16.0))
+        .child(div().section().child(language.of(&source.name)))
+        .child(facts(Some(plan), source, cx))
+        .child(
+            div()
+                .flex()
+                .gap(u(8.0))
+                .body()
+                .child(
+                    icon(if practice {
+                        Icon::Practice
                     } else {
-                        texts.warning
-                    })),
-            )
-            .when(!practice, |content| {
-                content.child(checkbox(
-                    "understood",
-                    texts.understood,
-                    understood,
-                    cx.listener(|this, _, _, cx| {
-                        if let Stage::Confirming { understood, .. } = &mut this.stage {
-                            *understood = !*understood;
-                            cx.notify();
-                        }
-                    }),
-                    cx,
-                ))
-            })
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(u(8.0))
-                    .child(Button::new("cancel", texts.cancel).on_press(cx.listener(
-                        |this, _, _, cx| {
-                            this.go_back(cx);
-                        },
-                    )))
-                    .child(
-                        Button::new("confirm", texts.start)
-                            .look(Look::Main)
-                            .disabled(!practice && !understood)
-                            .on_press(cx.listener(|this, _, _, cx| this.start(cx))),
-                    ),
-            );
-        Some(dialog(
-            texts.start,
-            &self.dialog_focus,
-            content,
-            cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.go_back(cx);
-            }),
-            window,
-            cx,
-        ))
-    }
+                        Icon::Warning
+                    })
+                    .mt(u(2.0))
+                    .text_color(colors.caution),
+                )
+                .child(div().flex_1().min_w_0().child(if practice {
+                    texts.invented
+                } else {
+                    texts.warning
+                })),
+        )
+        .when(!practice, |content| {
+            content.child(checkbox(
+                "understood",
+                texts.understood,
+                understood,
+                cx.listener(|this, _, _, cx| {
+                    if let Stage::Confirming { understood, .. } = &mut this.stage {
+                        *understood = !*understood;
+                        cx.notify();
+                    }
+                }),
+                cx,
+            ))
+        })
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(u(8.0))
+                .child(Button::new("cancel", texts.cancel).on_press(cx.listener(
+                    |this, _, window, cx| {
+                        this.go_back(window, cx);
+                    },
+                )))
+                .child(
+                    Button::new("confirm", texts.start)
+                        .look(Look::Main)
+                        .disabled(!practice && !understood)
+                        .on_press(cx.listener(|this, _, window, cx| this.start(window, cx))),
+                ),
+        )
 }
 
 /// What the plan gets, and how long it takes.

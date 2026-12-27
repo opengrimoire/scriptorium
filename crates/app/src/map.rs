@@ -5,41 +5,44 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
-    Point, Render, Role, ScrollEvent, ScrollStrategy, SharedString, Styled, Subscription, Task,
-    TextAlign, TextRun, Toggled, UniformListScrollHandle, Window, anchored, canvas, deferred, div,
-    point, prelude::*, px, quad, size, uniform_list,
+    AnyElement, App, BorderStyle, Bounds, Context, DispatchPhase, Entity, EventEmitter,
+    FocusHandle, Focusable, HitboxBehavior, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement, Pixels, Point, Render, Role, ScrollEvent, ScrollStrategy,
+    SharedString, Styled, Subscription, Task, TextAlign, TextRun, Toggled, UniformListScrollHandle,
+    Window, anchored, canvas, deferred, div, point, prelude::*, px, quad, size, uniform_list,
 };
 use jiff::Zoned;
 use scriptorium_protocol::{
-    Catalog, CellState, Company, Quarter, ReportKey, ReportState, RunId, Target,
+    Catalog, CellState, Company, Quarter, ReportKey, ReportState, ScriptState, Target,
 };
 
 use crate::assets::Icon;
 use crate::cells::{paint_cell, sample};
+use crate::choice::Choice;
 use crate::grid::{Cell, Columns, Direction, Grid, Row, company_of, is_late};
 use crate::language::{QUARTERS, REPORTS, language, texts};
-use crate::plan::{PlanEvent, PlanView};
-use crate::scroll::{Scroll, Scrollbar};
+use crate::scroll::{Extent, Scrollbar};
 use crate::store::Store;
 use crate::theme::{ROOT, theme, u};
 use crate::ui::{
-    Button, PANEL, ROW, TOOLTIP_DELAY, TextStyles, fact, help, icon, in_the_middle, open_page,
-    tooltip_box,
+    Button, Look, ROW, TOOLTIP_DELAY, TextStyles, help, icon, in_the_middle, tooltip_box,
 };
 
 /// Width of the column with the names.
 const NAMES: f32 = 172.0;
 /// Width of the column with the next dates.
 const DATES: f32 = 92.0;
+/// Width of the button that opens the selection.
+const SELECTED: f32 = 128.0;
 /// Space above and below a quarter.
 const CELL_MARGIN: f32 = 3.0;
+/// Height of the place of the scrollbar of the years.
+const YEARS_BAR: f32 = 12.0;
 /// Quarters that one step of the wheel moves.
 const WHEEL_STEP: f32 = 40.0;
 
 /// All the states, in the order of the legend.
-const STATES: [CellState; 7] = [
+pub const STATES: [CellState; 8] = [
     CellState::Report(ReportState::Available),
     CellState::Report(ReportState::Saved),
     CellState::Report(ReportState::Read),
@@ -47,14 +50,43 @@ const STATES: [CellState; 7] = [
     CellState::Report(ReportState::Published),
     CellState::Absent,
     CellState::Expected,
+    CellState::Unlisted,
 ];
 
 /// Where the map wants to go.
 pub enum MapEvent {
     /// The person wants the data of a report.
     Open(ReportKey),
-    /// A run started.
-    Started(RunId),
+    /// The person wants to see some quarters, and to get the ones that are missing.
+    Choose(Choice),
+}
+
+/// Gives the wheel to the map before the list of rows can use it, because Shift makes it go sideways.
+fn sideways_wheel(cx: &Context<MapView>) -> impl IntoElement + use<> {
+    let map = cx.weak_entity();
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && hitbox.should_handle_scroll(window) {
+                    // The map can be gone, and then there is nothing to move.
+                    let _ = map.update(cx, |map, cx| {
+                        // Another quarter comes under the pointer.
+                        map.set_hover(None, cx);
+                        map.scrolled(event, window, cx);
+                    });
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+/// A number of quarters, to multiply it with a width.
+#[allow(clippy::cast_precision_loss)]
+fn length(quarters: usize) -> f32 {
+    quarters as f32
 }
 
 /// Where the quarters were drawn the last time.
@@ -70,6 +102,8 @@ struct Press {
     from: Cell,
     /// What was selected before, when the person adds to it.
     before: BTreeSet<Cell>,
+    /// The person only selects, and opens the selection later.
+    adds: bool,
     moved: bool,
 }
 
@@ -84,7 +118,6 @@ struct Hover {
 /// The view.
 pub struct MapView {
     store: Entity<Store>,
-    plan: Entity<PlanView>,
     catalog: Option<Rc<Catalog>>,
     grid: Rc<Grid>,
     drawn: Rc<Shared<Option<Drawn>>>,
@@ -104,7 +137,7 @@ pub struct MapView {
     press: Option<Press>,
     hover: Option<Hover>,
     hover_task: Option<Task<()>>,
-    _changes: [Subscription; 2],
+    _changes: Subscription,
 }
 
 impl EventEmitter<MapEvent> for MapView {}
@@ -117,19 +150,9 @@ impl Focusable for MapView {
 
 impl MapView {
     pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
-        let plan = cx.new(|cx| PlanView::new(store.clone(), cx));
-        let changes = [
-            cx.observe(&store, |this, _, cx| this.read_catalog(cx)),
-            cx.subscribe(&plan, |this, _, event, cx| match event {
-                PlanEvent::Started(run) => {
-                    this.select(BTreeSet::new(), cx);
-                    cx.emit(MapEvent::Started(*run));
-                }
-            }),
-        ];
+        let changes = cx.observe(&store, |this, _, cx| this.read_catalog(cx));
         let mut map = Self {
             store,
-            plan,
             catalog: None,
             grid: Rc::default(),
             drawn: Rc::default(),
@@ -190,48 +213,55 @@ impl MapView {
         }
     }
 
-    /// Clears what the person chose last. Returns false if there was nothing.
-    pub fn go_back(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.plan.update(cx, PlanView::go_back) {
-            return true;
-        }
-        if self.selection.is_empty() && self.filter.is_none() {
-            return false;
-        }
+    /// Clears what the person chose last.
+    pub fn go_back(&mut self, cx: &mut Context<Self>) {
         if self.selection.is_empty() {
             self.filter = None;
         }
+        self.clear(cx);
+    }
+
+    /// Clears the selection.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.select(BTreeSet::new(), cx);
-        true
+    }
+
+    /// The dialog of the map closed. A selection of several quarters stays, because it is work of the person.
+    pub fn closed(&mut self, cx: &mut Context<Self>) {
+        if self.selection.len() == 1 {
+            self.clear(cx);
+        }
     }
 
     fn select(&mut self, selection: BTreeSet<Cell>, cx: &mut Context<Self>) {
         self.selection = selection;
-        let targets: Vec<Target> = self
-            .catalog
+        cx.notify();
+    }
+
+    /// Opens what is selected.
+    fn choose(&self, cx: &mut Context<Self>) {
+        let Some(catalog) = &self.catalog else {
+            return;
+        };
+        let Some(source) = self
+            .selection
+            .first()
+            .and_then(|cell| catalog.regions.get(cell.region))
+            .map(|region| region.source.clone())
+        else {
+            return;
+        };
+        let targets = self
+            .selection
             .iter()
-            .flat_map(|catalog| self.selection.iter().map(move |cell| (catalog, *cell)))
-            .filter(|(_, cell)| matches!(self.grid.state(*cell), Some(CellState::Report(_))))
-            .filter_map(|(catalog, cell)| {
+            .filter_map(|cell| {
                 Some(Target {
-                    company: company_of(catalog, cell)?.1.id.clone(),
+                    company: company_of(catalog, *cell)?.1.id.clone(),
                     quarter: self.grid.quarter(cell.quarter)?,
                 })
             })
             .collect();
-        let has_work = self
-            .selection
-            .iter()
-            .any(|cell| self.grid.state(*cell) == Some(CellState::Report(ReportState::Available)));
-        let source = self
-            .selection
-            .first()
-            .and_then(|cell| self.catalog.as_ref()?.regions.get(cell.region))
-            .map(|region| region.source.clone())
-            .filter(|_| has_work);
-        self.plan
-            .update(cx, |plan, cx| plan.set_targets(source, targets, None, cx));
-        cx.notify();
+        cx.emit(MapEvent::Choose(Choice { source, targets }));
     }
 
     fn cell_at(&self, row: Row, position: Point<Pixels>) -> Option<Cell> {
@@ -310,10 +340,14 @@ impl MapView {
     fn pressed(&mut self, row: Row, event: &MouseDownEvent, cx: &mut Context<Self>) {
         self.by_keyboard = false;
         self.set_hover(None, cx);
+        let adds = event.modifiers.secondary(cx);
         let Some(cell) = self.cell_at(row, event.position) else {
+            if !adds && !event.modifiers.shift {
+                self.clear(cx);
+            }
             return;
         };
-        let adds = event.modifiers.secondary(cx);
+
         let same_region = self
             .selection
             .first()
@@ -335,6 +369,7 @@ impl MapView {
             } else {
                 BTreeSet::new()
             },
+            adds,
             moved: false,
         });
         if adds {
@@ -348,29 +383,37 @@ impl MapView {
             }
             if let Some(press) = &mut self.press {
                 press.before.clone_from(&selection);
-                // The change is already done.
-                press.moved = true;
             }
             self.select(selection, cx);
         }
     }
 
     fn released(&mut self, cx: &mut Context<Self>) {
-        if let Some(press) = self.press.take()
-            && !press.moved
-        {
-            self.open(press.from, cx);
+        let Some(press) = self.press.take() else {
+            return;
+        };
+        if press.adds {
+            return;
+        }
+        if !press.moved {
+            return self.open(press.from, cx);
+        }
+        match self.selection.first() {
+            Some(cell) if self.selection.len() == 1 => self.open(*cell, cx),
+            _ => self.choose(cx),
         }
     }
 
-    /// Opens the data of a quarter, or its details when there is no data here.
+    /// Opens a quarter: its data when it is here, or what is known of it.
     fn open(&mut self, cell: Cell, cx: &mut Context<Self>) {
-        match self.key_of(cell) {
-            Some(key) => cx.emit(MapEvent::Open(key)),
-            None if self.grid.state(cell).is_some() => {
-                self.select(BTreeSet::from([cell]), cx);
-            }
-            None => self.select(BTreeSet::new(), cx),
+        if let Some(key) = self.key_of(cell) {
+            self.clear(cx);
+            cx.emit(MapEvent::Open(key));
+        } else if self.grid.state(cell).is_some() {
+            self.select(BTreeSet::from([cell]), cx);
+            self.choose(cx);
+        } else {
+            self.clear(cx);
         }
     }
 
@@ -395,7 +438,11 @@ impl MapView {
             "right" => Direction::Right,
             "enter" => {
                 if let Some(cell) = self.cursor {
-                    self.open(cell, cx);
+                    if self.selection.len() > 1 && self.selection.contains(&cell) {
+                        self.choose(cx);
+                    } else {
+                        self.open(cell, cx);
+                    }
                     cx.stop_propagation();
                 }
                 return;
@@ -443,10 +490,11 @@ impl MapView {
         }
         if let Some(Drawn { columns, .. }) = self.drawn.get() {
             let range = columns.range();
+            let hidden = self.grid.quarters().saturating_sub(range.end);
             if cell.quarter < range.start {
-                self.hidden += range.start - cell.quarter;
+                self.hidden = hidden + range.start - cell.quarter;
             } else if cell.quarter >= range.end {
-                self.hidden = self.hidden.saturating_sub(cell.quarter + 1 - range.end);
+                self.hidden = hidden.saturating_sub(cell.quarter + 1 - range.end);
             }
         }
     }
@@ -456,13 +504,16 @@ impl MapView {
         let delta = event.delta.pixel_delta(window.line_height());
         let sideways = if event.modifiers.shift && delta.x == px(0.0) {
             delta.y
-        } else {
+        } else if delta.x.abs() > delta.y.abs() {
             delta.x
+        } else {
+            // The list of rows uses this one.
+            return;
         };
         let Some(drawn) = self.drawn.get() else {
             return;
         };
-        let most = self.grid.quarters() - drawn.columns.visible;
+        let most = self.grid.quarters().saturating_sub(drawn.columns.visible);
         if sideways == px(0.0) || most == 0 {
             return;
         }
@@ -499,23 +550,16 @@ impl Render for MapView {
         div()
             .size_full()
             .flex()
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .px(u(20.0))
-                    .pt(u(12.0))
-                    .child(self.legend(cx))
-                    .child(self.years(cx))
-                    .child(self.rows(cx))
-                    .child(Scrollbar::of_list("map-bar", &self.list)),
-            )
-            .when(!self.selection.is_empty(), |view| {
-                view.child(self.panel(cx))
-            })
+            .flex_col()
+            .relative()
+            .px(u(20.0))
+            .pt(u(12.0))
+            .child(sideways_wheel(cx))
+            .child(self.legend(cx))
+            .child(self.years(cx))
+            .child(self.rows(cx))
+            .child(self.years_bar(cx))
+            .child(Scrollbar::of_list("map-bar", &self.list))
             .children(self.tooltip(cx))
     }
 }
@@ -529,12 +573,13 @@ impl MapView {
             .into_iter()
             .enumerate()
             .filter(|(_, state)| self.grid.has(*state));
-        div()
+        let legend = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(u(4.0))
-            .pb(u(12.0))
             .children(states.map(|(index, state)| {
                 let (name, meaning) = texts.cell(state);
                 let chosen = self.filter == Some(state);
@@ -574,7 +619,65 @@ impl MapView {
                     .child(sample(state, colors))
                     .child(name)
             }))
-            .child(help("map-help", texts.map_help, cx))
+            .child(help("map-help", texts.map_help, cx));
+        let count = u64::try_from(self.selection.len()).unwrap_or(u64::MAX);
+        div()
+            .flex()
+            .flex_none()
+            .gap(u(8.0))
+            .pb(u(12.0))
+            .child(legend)
+            .child(
+                // Its place is always there, so that a selection moves nothing.
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_end()
+                    .w(u(SELECTED))
+                    .when(count > 0, |place| {
+                        place.child(
+                            Button::new("selected", language(cx).count(count, &QUARTERS))
+                                .look(Look::Beside)
+                                .on_press(cx.listener(|this, _, _, cx| this.choose(cx))),
+                        )
+                    }),
+            )
+    }
+
+    /// The scrollbar of the years. Its place is always there.
+    fn years_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let drawn = self.drawn.clone();
+        let quarters = self.grid.quarters();
+        let measure = move || {
+            let Drawn { columns, scale, .. } = drawn.get()?;
+            let width = |quarters: usize| length(quarters) * columns.pitch * scale;
+            Some(Extent {
+                visible: width(columns.visible),
+                range: width(quarters.saturating_sub(columns.visible)),
+                scrolled: width(columns.first),
+            })
+        };
+        let map = cx.weak_entity();
+        let scroll_to = move |scrolled: f32, cx: &mut App| {
+            // The map can be gone, and then there is nothing to move.
+            let _ = map.update(cx, |map, cx| {
+                if let Some(Drawn { columns, scale, .. }) = map.drawn.get() {
+                    let most = quarters.saturating_sub(columns.visible);
+                    // It is a small number that is not negative.
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let first = (scrolled / (columns.pitch * scale)).round() as usize;
+                    map.hidden = most.saturating_sub(first);
+                    cx.notify();
+                }
+            });
+        };
+        div()
+            .relative()
+            .flex_none()
+            .h(u(YEARS_BAR))
+            .ml(u(NAMES))
+            .mr(u(DATES))
+            .child(Scrollbar::of_steps("years-bar", measure, scroll_to).horizontal())
     }
 
     fn years(&self, cx: &App) -> impl IntoElement + use<> {
@@ -641,16 +744,13 @@ impl MapView {
             .min_h_0()
             .rounded(u(6.0))
             .on_key_down(cx.listener(Self::key_pressed))
-            .on_scroll(cx.listener(|this, event, window, cx| {
-                this.scrolled(event, window, cx);
-            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.released(cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.press = None),
+                cx.listener(|this, _, _, cx| this.released(cx)),
             )
             .on_hover(cx.listener(|this, inside, _, cx| {
                 if !inside {
@@ -692,7 +792,12 @@ impl MapView {
                     return base.into_any_element();
                 };
                 let state = CellState::Report(ReportState::Available);
-                let can_select = self
+                let can_select = catalog
+                    .regions
+                    .get(region)
+                    .and_then(|region| self.store.read(cx).source(&region.source))
+                    .is_some_and(|source| source.script != ScriptState::Elsewhere)
+                    && self
                     .grid
                     .rows()
                     .iter()
@@ -708,6 +813,7 @@ impl MapView {
                                 .on_press(cx.listener(move |this, _, _, cx| {
                                     let all = this.grid.all(region, state);
                                     this.select(all, cx);
+                                    this.choose(cx);
                                 })),
                         )
                     })
@@ -837,7 +943,7 @@ impl MapView {
                     lines.push((language.day(next.day).into(), false));
                 }
             }
-            CellState::Absent => {}
+            CellState::Absent | CellState::Unlisted => {}
         }
         Some(lines)
     }
@@ -853,130 +959,6 @@ impl MapView {
                     .child(tooltip_box(lines, cx)),
             )
             .with_priority(1),
-        )
-    }
-
-    /// What is selected, and what can be done with it.
-    fn panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let colors = theme(cx);
-        let texts = texts(cx);
-        let single = (self.selection.len() == 1)
-            .then(|| self.selection.first().copied())
-            .flatten();
-        let title: SharedString = match single {
-            Some(cell) => self
-                .catalog
-                .as_ref()
-                .and_then(|catalog| company_of(catalog, cell))
-                .zip(self.grid.quarter(cell.quarter))
-                .map(|((_, company), quarter)| format!("{} {quarter}", company.name).into())
-                .unwrap_or_default(),
-            None => {
-                let count = u64::try_from(self.selection.len()).unwrap_or(u64::MAX);
-                language(cx).count(count, &QUARTERS).into()
-            }
-        };
-        let panel = div()
-            .id("panel")
-            .flex()
-            .flex_col()
-            .px(u(20.0))
-            .py(u(12.0))
-            .gap(u(8.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(u(8.0))
-                    .child(div().section().min_w_0().truncate().child(title))
-                    .child(
-                        Button::icon("close-panel", Icon::Close, texts.close).on_press(
-                            cx.listener(|this, _, _, cx| this.select(BTreeSet::new(), cx)),
-                        ),
-                    ),
-            )
-            .map(|panel| match single {
-                Some(cell) => panel.children(self.details(cell, cx)),
-                None => panel.child(self.by_state(cx)),
-            })
-            .child(self.plan.clone());
-        Scroll::new("panel-scroll", panel)
-            .flex_none()
-            .w(u(PANEL))
-            .h_full()
-            .border_l_1()
-            .border_color(colors.rule)
-    }
-
-    fn by_state(&self, cx: &App) -> impl IntoElement + use<> {
-        let colors = theme(cx);
-        let texts = texts(cx);
-        let count = |state: CellState| {
-            self.selection
-                .iter()
-                .filter(|cell| self.grid.state(**cell) == Some(state))
-                .count()
-        };
-        div().flex().flex_col().children(
-            STATES
-                .into_iter()
-                .map(|state| (state, count(state)))
-                .filter(|(_, count)| *count > 0)
-                .map(|(state, count)| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(u(8.0))
-                        .h(u(ROW))
-                        .body()
-                        .child(sample(state, colors))
-                        .child(div().flex_1().child(texts.cell(state).0))
-                        .child(div().numbers().child(count.to_string()))
-                }),
-        )
-    }
-
-    fn details(&self, cell: Cell, cx: &App) -> Option<impl IntoElement + use<>> {
-        let texts = texts(cx);
-        let language = language(cx);
-        let (_, company) = company_of(self.catalog.as_ref()?, cell)?;
-        let quarter: Quarter = self.grid.quarter(cell.quarter)?;
-        let state = self.grid.state(cell)?;
-        let (name, meaning) = texts.cell(state);
-        let expected = company
-            .next
-            .as_ref()
-            .filter(|_| state == CellState::Expected);
-        let report = company.reports_of(quarter).next();
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(u(8.0))
-                        .h(u(ROW))
-                        .body()
-                        .child(sample(state, theme(cx)))
-                        .child(name)
-                        .child(help("state-help", meaning, cx)),
-                )
-                .children(expected.map(|next| fact(texts.expected, language.day(next.day), cx)))
-                .children(report.map(|report| fact(texts.sent, language.day(report.sent), cx)))
-                .children(
-                    report
-                        .and_then(|report| report.address.clone())
-                        .map(|address| {
-                            div().flex().pt(u(8.0)).child(
-                                Button::new("official", texts.official)
-                                    .with_icon(Icon::Open)
-                                    .on_press(move |_, _, cx| open_page(&address, cx)),
-                            )
-                        }),
-                ),
         )
     }
 }

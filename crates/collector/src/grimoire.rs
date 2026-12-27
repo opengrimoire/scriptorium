@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 
 use crate::catalog::expected;
 use crate::definitions::DatasetFile;
+use crate::edgar::Filer;
 use crate::files::measure;
 use crate::{Error, Result};
 
@@ -72,6 +73,7 @@ struct CompanyList {
 struct ListedCompany {
     id: String,
     name: String,
+    ciks: Vec<Filer>,
     shares: Vec<Share>,
 }
 
@@ -139,6 +141,25 @@ impl Grimoire {
             .collect()
     }
 
+    /// Returns the companies with their numbers at the SEC.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the list is missing or has an unknown form.
+    pub fn filers(&self) -> Result<Vec<(String, Vec<Filer>)>> {
+        Ok(self
+            .list()?
+            .into_iter()
+            .map(|company| (company.id, company.ciks))
+            .collect())
+    }
+
+    /// The folder with what came from the SEC, by the number of the company there.
+    #[must_use]
+    pub fn from_sec(&self) -> PathBuf {
+        self.folder.join("sec")
+    }
+
     fn list(&self) -> Result<Vec<ListedCompany>> {
         let path = self.folder.join("published/list/companies.toml");
         let text = fs::read_to_string(&path).map_err(Error::at(&path))?;
@@ -184,8 +205,7 @@ impl Grimoire {
     }
 
     fn originals(&self, filing: &Filing) -> PathBuf {
-        self.folder
-            .join("sec")
+        self.from_sec()
             .join(filing.cik.to_string())
             .join(&filing.accession)
     }

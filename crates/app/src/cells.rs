@@ -11,6 +11,9 @@ use crate::theme::{Theme, u};
 /// Opacity of a quarter that the filter leaves out.
 const DIMMED: f32 = 0.18;
 
+/// Size of the dot of a quarter that nobody asked for.
+const DOT: f32 = 3.0;
+
 /// How much of a quarter is full in each state.
 fn level(state: ReportState) -> f32 {
     match state {
@@ -33,6 +36,14 @@ pub fn paint_cell(
     let opacity = if dimmed { DIMMED } else { 1.0 };
     let radius = px(2.0 * scale);
     let ink = colors.ink.opacity(opacity);
+    let dot = |diameter: f32, color, window: &mut Window| {
+        let diameter = px(diameter * scale);
+        let place = Bounds::new(
+            bounds.center() - point(diameter / 2.0, diameter / 2.0),
+            size(diameter, diameter),
+        );
+        window.paint_quad(fill(place, color).corner_radii(diameter / 2.0));
+    };
     let (edge, style) = match state {
         CellState::Report(ReportState::Checked | ReportState::Published) => {
             (ink, BorderStyle::Solid)
@@ -40,6 +51,7 @@ pub fn paint_cell(
         CellState::Report(_) => (colors.rule_strong.opacity(opacity), BorderStyle::Solid),
         CellState::Expected => (colors.rule_strong.opacity(opacity), BorderStyle::Dashed),
         CellState::Absent => (colors.caution.opacity(opacity), BorderStyle::Solid),
+        CellState::Unlisted => return dot(DOT, colors.rule_strong.opacity(opacity), window),
     };
     if let CellState::Report(report) = state {
         let full = bounds.size.height * level(report);
@@ -51,12 +63,7 @@ pub fn paint_cell(
             window.paint_quad(fill(part, ink).corner_radii(radius));
         }
         if report == ReportState::Published {
-            let dot = px(4.0 * scale);
-            let place = Bounds::new(
-                bounds.center() - point(dot / 2.0, dot / 2.0),
-                size(dot, dot),
-            );
-            window.paint_quad(fill(place, colors.surface).corner_radii(dot / 2.0));
+            dot(4.0, colors.surface, window);
         }
     }
     window.paint_quad(quad(

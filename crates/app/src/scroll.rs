@@ -2,6 +2,8 @@
 //!
 //! A scrollbar is over the margin of its area and takes no space, so nothing moves when it appears.
 
+use std::rc::Rc;
+
 use gpui::{
     Along, App, Axis, Bounds, DispatchPhase, Div, ElementId, Entity, EntityId, Hitbox,
     HitboxBehavior, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
@@ -78,6 +80,56 @@ struct Grab {
     scrolled: f32,
 }
 
+/// How far an area scrolled, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Extent {
+    /// Length of the visible part.
+    pub visible: f32,
+    /// How much more there is.
+    pub range: f32,
+    /// How much of it is before the visible part.
+    pub scrolled: f32,
+}
+
+/// Says how far a view scrolled, or none before it was drawn.
+type Measure = Rc<dyn Fn() -> Option<Extent>>;
+/// Scrolls a view to a place, in pixels.
+type ScrollTo = Rc<dyn Fn(f32, &mut App)>;
+
+/// What a scrollbar moves.
+#[derive(Clone)]
+enum Area {
+    /// An area that the interface library scrolls.
+    Handle(ScrollHandle),
+    /// A view that scrolls its content in steps. The scrollbar is as long as its own place.
+    Steps {
+        measure: Measure,
+        scroll_to: ScrollTo,
+    },
+}
+
+impl Area {
+    fn extent(&self, axis: Axis) -> Option<Extent> {
+        match self {
+            Self::Handle(handle) => Some(Extent {
+                visible: f32::from(handle.bounds().size.along(axis)),
+                range: f32::from(handle.max_offset().along(axis)),
+                scrolled: -f32::from(handle.offset().along(axis)),
+            }),
+            Self::Steps { measure, .. } => measure(),
+        }
+    }
+
+    fn scroll_to(&self, axis: Axis, scrolled: f32, cx: &mut App) {
+        match self {
+            Self::Handle(handle) => {
+                handle.set_offset(handle.offset().apply_along(axis, |_| px(-scrolled)));
+            }
+            Self::Steps { scroll_to, .. } => scroll_to(scrolled, cx),
+        }
+    }
+}
+
 /// What the pointer does with a scrollbar.
 #[derive(Default)]
 struct Pointer {
@@ -90,7 +142,7 @@ struct Pointer {
 #[derive(IntoElement)]
 pub struct Scrollbar {
     id: ElementId,
-    handle: ScrollHandle,
+    area: Area,
     axis: Axis,
     inset: f32,
     outside: f32,
@@ -100,9 +152,26 @@ pub struct Scrollbar {
 impl Scrollbar {
     /// The scrollbar at the right of an area.
     pub fn new(id: impl Into<ElementId>, handle: &ScrollHandle) -> Self {
+        Self::of(id.into(), Area::Handle(handle.clone()))
+    }
+
+    /// The scrollbar of a view that scrolls in steps. The view itself uses the wheel.
+    pub fn of_steps(
+        id: impl Into<ElementId>,
+        measure: impl Fn() -> Option<Extent> + 'static,
+        scroll_to: impl Fn(f32, &mut App) + 'static,
+    ) -> Self {
+        let area = Area::Steps {
+            measure: Rc::new(measure),
+            scroll_to: Rc::new(scroll_to),
+        };
+        Self::of(id.into(), area)
+    }
+
+    fn of(id: ElementId, area: Area) -> Self {
         Self {
-            id: id.into(),
-            handle: handle.clone(),
+            id,
+            area,
             axis: Axis::Vertical,
             inset: SIDE,
             outside: 0.0,
@@ -134,7 +203,7 @@ struct Placed {
 /// The controls of a scrollbar, for the events of the pointer.
 #[derive(Clone)]
 struct Controls {
-    handle: ScrollHandle,
+    area: Area,
     axis: Axis,
     pointer: Entity<Pointer>,
     view: EntityId,
@@ -147,13 +216,14 @@ impl Controls {
     }
 
     fn scrolled(&self) -> f32 {
-        -f32::from(self.handle.offset().along(self.axis))
+        self.area
+            .extent(self.axis)
+            .map_or(0.0, |extent| extent.scrolled)
     }
 
     fn scroll_to(&self, scrolled: f32, cx: &mut App) {
-        let scrolled = px(-scrolled.clamp(0.0, self.placed.range));
-        self.handle
-            .set_offset(self.handle.offset().apply_along(self.axis, |_| scrolled));
+        let scrolled = scrolled.clamp(0.0, self.placed.range);
+        self.area.scroll_to(self.axis, scrolled, cx);
         cx.notify(self.view);
     }
 
@@ -181,15 +251,16 @@ impl Controls {
         window.prevent_default();
         let pointer = f32::from(event.position.along(self.axis));
         let place = pointer - f32::from(self.placed.track.origin.along(self.axis));
-        if !self.placed.thumb.has(place) {
-            self.scroll_to(
-                self.placed
-                    .thumb
-                    .scrolled_at(place, self.track(), self.placed.range),
-                cx,
-            );
-        }
-        let scrolled = self.scrolled();
+        let scrolled = if self.placed.thumb.has(place) {
+            self.scrolled()
+        } else {
+            let there = self
+                .placed
+                .thumb
+                .scrolled_at(place, self.track(), self.placed.range);
+            self.scroll_to(there, cx);
+            there
+        };
         self.set_grab(Some(Grab { pointer, scrolled }), cx);
     }
 
@@ -219,7 +290,9 @@ impl Controls {
 
     /// Scrolls with the wheel over the scrollbar, which can be outside its area.
     fn wheel(&self, event: &ScrollEvent, window: &Window, cx: &mut App) {
-        if !self.placed.hitbox.should_handle_scroll(window) {
+        if matches!(self.area, Area::Steps { .. })
+            || !self.placed.hitbox.should_handle_scroll(window)
+        {
             return;
         }
         let distance = f32::from(
@@ -280,13 +353,17 @@ impl RenderOnce for Scrollbar {
         } else {
             (colors.thumb, colors.muted)
         };
-        let (axis, handle, inset) = (self.axis, self.handle, self.inset);
-        let measured = handle.clone();
+        let (axis, area, inset) = (self.axis, self.area, self.inset);
+        let measured = area.clone();
         let bar = canvas(
             move |place: Bounds<Pixels>, window: &mut Window, _: &mut App| {
                 let scale = window.rem_size() / px(ROOT);
                 // It starts and ends with the area, which can be smaller than the parent.
-                let area = measured.bounds();
+                let area = match &measured {
+                    Area::Handle(handle) => handle.bounds(),
+                    Area::Steps { .. } => place,
+                };
+                let extent = measured.extent(axis)?;
                 let track = match axis {
                     Axis::Vertical => Bounds::from_corners(
                         gpui::point(place.left(), area.top() + px(inset * scale)),
@@ -297,19 +374,18 @@ impl RenderOnce for Scrollbar {
                         gpui::point(area.right() - px(inset * scale), place.bottom()),
                     ),
                 };
-                let range = f32::from(measured.max_offset().along(axis));
                 let thumb = Thumb::new(
                     f32::from(track.size.along(axis)),
-                    f32::from(area.size.along(axis)),
-                    range,
-                    -f32::from(measured.offset().along(axis)),
+                    extent.visible,
+                    extent.range,
+                    extent.scrolled,
                     SHORTEST * scale,
                 )?;
                 Some(Placed {
                     hitbox: window.insert_hitbox(track, HitboxBehavior::BlockMouseExceptScroll),
                     track,
                     thumb,
-                    range,
+                    range: extent.range,
                 })
             },
             move |_, placed: Option<Placed>, window, cx| {
@@ -342,7 +418,7 @@ impl RenderOnce for Scrollbar {
                 let radius = thumb.size.width.min(thumb.size.height) / 2.0;
                 window.paint_quad(fill(thumb, color).corner_radii(radius));
                 Controls {
-                    handle,
+                    area,
                     axis,
                     pointer,
                     view,

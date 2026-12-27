@@ -231,7 +231,6 @@ texts! {
     maximize: "Maximize", "Maximizar";
     restore: "Restore", "Restaurar";
     close: "Close", "Cerrar";
-    back: "Back", "Volver";
     help: "Explanation", "Explicación";
     // Settings.
     settings: "Settings", "Ajustes";
@@ -279,12 +278,14 @@ texts! {
     published_help: "Everyone can download it.", "Todos lo pueden descargar.";
     absent: "No report", "Sin reporte";
     absent_help: "The source shows none, but it has earlier and later ones.", "La fuente no muestra ninguno, pero tiene anteriores y posteriores.";
+    unlisted: "Not listed", "Sin lista";
+    unlisted_help: "The source can have reports from these years. Nobody asked for the list yet.", "La fuente puede tener reportes de estos años. Nadie ha pedido la lista todavía.";
     expected: "Expected", "Esperado";
     expected_help: "Not public yet. The date comes from the same report one year earlier.", "Aún no es público. La fecha viene del mismo reporte un año antes.";
     next: "Next", "Siguiente";
     select_available: "Select available", "Elegir disponibles";
     empty_map: "No data yet", "Aún no hay datos";
-    map_help: "Click a quarter to see its data. Drag, or hold Ctrl, to select several.", "Haz clic en un trimestre para ver sus datos. Arrastra, o mantén Ctrl, para elegir varios.";
+    map_help: "Click a quarter, or drag over several, to open them. Hold Ctrl or Shift to only select.", "Haz clic en un trimestre, o arrastra sobre varios, para abrirlos. Mantén Ctrl o Shift para solo elegir.";
     // A report.
     report: "Report", "Reporte";
     period_end: "Period end", "Fin del periodo";
@@ -413,6 +414,7 @@ impl Texts {
             CellState::Report(ReportState::Published) => (self.published, self.published_help),
             CellState::Absent => (self.absent, self.absent_help),
             CellState::Expected => (self.expected, self.expected_help),
+            CellState::Unlisted => (self.unlisted, self.unlisted_help),
         }
     }
 

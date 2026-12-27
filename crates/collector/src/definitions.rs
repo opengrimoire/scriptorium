@@ -3,7 +3,7 @@
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use scriptorium_protocol::{Localized, Pipeline, ScriptState, Seconds};
+use scriptorium_protocol::{Localized, Pipeline, Quarter, ScriptState, Seconds};
 
 use crate::{Error, Result};
 
@@ -58,6 +58,8 @@ pub struct Definition {
     pub site: String,
     /// Region of its companies.
     pub region: String,
+    /// First quarter that the source can have, if its lists are not here from the start.
+    pub first_quarter: Option<Quarter>,
     /// What the script can do now.
     pub script: ScriptState,
     /// The steps, with the limit of the code.
@@ -107,6 +109,7 @@ struct SourceFile {
     name: Localized,
     site: String,
     region: String,
+    first_quarter: Option<Quarter>,
     script: ScriptState,
     file_ending: Option<String>,
     pipeline: Pipeline,
@@ -204,6 +207,7 @@ fn definition(
         name: file.name,
         site: file.site,
         region: file.region,
+        first_quarter: file.first_quarter,
         script: file.script,
         pipeline,
         file_ending: file.file_ending,
