@@ -115,11 +115,7 @@ fn source(definition: Definition, records: &Records, now: Timestamp) -> Result<S
 
 /// Returns the companies of a source from the records of its lists and its originals.
 fn listed(definition: &Definition, records: &Records) -> Result<Vec<Company>> {
-    let mut originals: HashMap<String, _> = records
-        .originals(definition.id)?
-        .into_iter()
-        .map(|original| (original.report.clone(), original))
-        .collect();
+    let mut originals = by_report(records, definition.id)?;
     let mut reports: HashMap<String, Vec<Report>> = HashMap::new();
     for listing in records.listings(definition.id)? {
         let original = originals.remove(&listing.report);
@@ -179,6 +175,7 @@ fn with_lists(
     source: &str,
     records: &Records,
 ) -> Result<Vec<Company>> {
+    let mut originals = by_report(records, source)?;
     let mut listings: HashMap<String, Vec<Listing>> = HashMap::new();
     for listing in records.listings(source)? {
         listings
@@ -194,7 +191,8 @@ fn with_lists(
             .collect();
         for listing in listings.remove(&company.id).unwrap_or_default() {
             if !known.contains(&listing.report) {
-                let report = report(listing, None)?;
+                let original = originals.remove(&listing.report);
+                let report = report(listing, original)?;
                 // These lists have the form of a report where others have a title.
                 company.reports.push(Report {
                     form: report.title,
@@ -242,6 +240,15 @@ pub fn disk(folder: &Path) -> Option<Disk> {
 #[must_use]
 pub fn disk(_: &Path) -> Option<Disk> {
     None
+}
+
+/// Returns what is on the disk, by report.
+fn by_report(records: &Records, source: &str) -> Result<HashMap<String, Original>> {
+    Ok(records
+        .originals(source)?
+        .into_iter()
+        .map(|original| (original.report.clone(), original))
+        .collect())
 }
 
 #[cfg(test)]

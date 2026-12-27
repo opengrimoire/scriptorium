@@ -1,7 +1,5 @@
 //! What each script does: its requests, its waits, when it stops, and how long some work takes.
 
-use std::collections::HashSet;
-
 use gpui::{
     App, Bounds, Context, Div, Entity, FontWeight, Hsla, IntoElement, ParentElement, PathBuilder,
     Pixels, Point, Render, Role, ScrollHandle, Styled, Window, canvas, div, point, prelude::*, px,
@@ -9,7 +7,7 @@ use gpui::{
 };
 use jiff::civil::Date;
 use scriptorium_protocol::{
-    Catalog, Each, GroupBy, Pipeline, ReportState, ScriptState, Source, Step, StepKind, Work,
+    Catalog, Each, GroupBy, Pipeline, ReportState, ScriptState, Source, Step, StepKind,
 };
 
 use crate::assets::Icon;
@@ -153,6 +151,7 @@ impl Render for PipelinesView {
 /// The picture of a kind of step.
 fn picture(kind: StepKind) -> Icon {
     match kind {
+        StepKind::Open => Icon::Open,
         StepKind::Search => Icon::Search,
         StepKind::Link => Icon::Link,
         StepKind::Page => Icon::Page,
@@ -593,7 +592,7 @@ fn times(catalog: &Catalog, source: &Source, cx: &App) -> Div {
     };
     let rows = amounts(pool.reports.len()).into_iter().map(|amount| {
         let estimate = source.pipeline.estimate(
-            pool.first(amount, source.pipeline.group_by),
+            &pool.first(amount, source.pipeline.group_by),
             source.pipeline.wait,
             source.since_rest,
         );
@@ -655,24 +654,20 @@ struct Pool {
 }
 
 impl Pool {
-    /// The work for the first reports.
-    fn first(&self, amount: usize, group_by: GroupBy) -> Work {
-        let reports = &self.reports[..amount.min(self.reports.len())];
-        let groups: HashSet<_> = reports
-            .iter()
-            .map(|(company, sent)| {
-                let year = match group_by {
-                    GroupBy::Company => None,
-                    GroupBy::CompanyYear => Some(sent.year()),
-                };
-                (company, year)
-            })
-            .collect();
-        let count = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);
-        Work {
-            groups: count(groups.len()),
-            reports: count(reports.len()),
-        }
+    /// The number of reports of each group, for the first reports.
+    fn first(&self, amount: usize, group_by: GroupBy) -> Vec<u32> {
+        let group = |(company, sent): &(usize, Date)| {
+            let year = match group_by {
+                GroupBy::Company => None,
+                GroupBy::CompanyYear => Some(sent.year()),
+            };
+            (*company, year)
+        };
+        // The reports of a group are together, because the pool has the order of a run.
+        self.reports[..amount.min(self.reports.len())]
+            .chunk_by(|one, next| group(one) == group(next))
+            .map(|reports| u32::try_from(reports.len()).unwrap_or(u32::MAX))
+            .collect()
     }
 }
 
@@ -721,22 +716,10 @@ mod tests {
         let catalog = samples::catalog();
         let missing = pool(&catalog, &catalog.sources[1]);
         assert!(missing.available);
-        assert_eq!(
-            missing.first(2, GroupBy::Company),
-            Work {
-                groups: 1,
-                reports: 2
-            }
-        );
+        assert_eq!(missing.first(2, GroupBy::Company), [2]);
         let all = pool(&catalog, &catalog.sources[0]);
         assert!(!all.available);
-        assert_eq!(
-            all.first(5, GroupBy::Company),
-            Work {
-                groups: 2,
-                reports: 5
-            }
-        );
+        assert_eq!(all.first(5, GroupBy::Company), [3, 2]);
     }
 
     #[test]

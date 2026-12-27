@@ -1,0 +1,70 @@
+# The files that give a report of CNBV the names, the order and the sections of its lines.
+#
+# They come once for each version, from the public site of the taxonomies. The program checks each one with its
+# checksum. The files themselves are not here, because their license does not say that others can share them.
+site = "https://taxonomiasxbrl.cnbv.gob.mx/taxonomy/"
+# Language of the names. It is the language of the reports.
+language = "es"
+# The main statements, by the number of their section. A company uses only one of the two forms of each one.
+statements = { role-210000 = "balance", role-220000 = "balance", role-310000 = "income", role-320000 = "income", role-510000 = "cash_flow", role-520000 = "cash_flow" }
+# Documents that companies send in the place of a report. The program keeps their files and goes on. A document names
+# its taxonomy in the address of its schema, and each key is the start of a name. Any other taxonomy stops the run.
+other_documents = { eventos-relevantes = "Evento relevante" }
+
+[[versions]]
+# A report names its version in the address of its schema.
+id = "mx-ifrs-2019-01-01"
+files = [
+    { path = "full_ifrs_mx/labels/lab_full_ifrs_mx-es_2019-01-01.xml", sha256 = "a81713aa85177579ff789124406d0376f56cf033ff36e3d41c949d6c1973e5f2" },
+    { path = "full_ifrs_mx/linkbases/ias_1/pre_ias_1_2017-03-09_role-110000.xml", sha256 = "abc980620cf4dc4aec43988caad05107e1e7678b3eadc51be1086f026b33ad13" },
+    { path = "full_ifrs_mx/linkbases/ias_1/pre_ias_1_2017-03-09_role-210000.xml", sha256 = "ee5b44c61f0fb32a6cdd6124de9671be9fcdbdb8de60eb5c626eb413d670bc5c" },
+    { path = "full_ifrs_mx/linkbases/ias_1/pre_ias_1_2017-03-09_role-310000.xml", sha256 = "0b2b4649e3980da3436ea405e9234c2facd436a10d71f90a0356c045bf8914aa" },
+    { path = "full_ifrs_mx/linkbases/ias_1/pre_ias_1_2017-03-09_role-410000.xml", sha256 = "bb9c84fb190e69f169ba0ad3ade2dc1b5f833292949b03ef3a6c65535e2390af" },
+    { path = "full_ifrs_mx/linkbases/ias_1/pre_ias_1_2017-03-09_role-610000.xml", sha256 = "eb89499731d42d53d18c10c59a9cf4ab021e88a790549f426368e2eed25a2298" },
+    { path = "full_ifrs_mx/linkbases/ias_1/pre_ias_1_2017-03-09_role-800100.xml", sha256 = "570d734e9a64e41acc8a5a70cb802e27fd895913b0afbed0a6cb519bb2c7b681" },
+    { path = "full_ifrs_mx/linkbases/ias_1/pre_ias_1_2017-03-09_role-800200.xml", sha256 = "0ed041f5857161add7639b26949c437f52d524110982d728b123d95bb1e5f55d" },
+    { path = "full_ifrs_mx/linkbases/ias_1/pre_ias_1_2017-03-09_role-800500.xml", sha256 = "77a95ba6ddf0113302b4399b29062b5594738f8dc81688f1b9bb3be1249023e4" },
+    { path = "full_ifrs_mx/linkbases/ias_1/pre_ias_1_2017-03-09_role-800600.xml", sha256 = "b5b4c5ab32070a09325194561447911815092ef881c5d6b052043dc127083ca3" },
+    { path = "full_ifrs_mx/linkbases/ias_1/rol_ias_1_2017-03-09.xsd", sha256 = "32193b5d5d1df2451ec01922983daacb2971b15f895cd3b5d11450620f407396" },
+    { path = "full_ifrs_mx/linkbases/ias_34/pre_ias_34_2017-03-09_role-813000.xml", sha256 = "fa45bc5e3ebf0e288a32b7b60f74dcb53f63b1c796ff3cb17a654d010e78075c" },
+    { path = "full_ifrs_mx/linkbases/ias_34/rol_ias_34_2017-03-09.xsd", sha256 = "6aa774ab2d2d5b71afc4a54d2add7ffae1b31c935bc849761139cc49c9f4bd9f" },
+    { path = "full_ifrs_mx/linkbases/ias_7/pre_ias_7_2017-03-09_role-520000.xml", sha256 = "990932a7f277ccc6c300bd66b477b5f503bed836db3e66c07c605bc556596832" },
+    { path = "full_ifrs_mx/linkbases/ias_7/rol_ias_7_2017-03-09.xsd", sha256 = "f772e01f23d9634f839a6a8bc45bf34fd4f611fa773523bfe7b170fe67d74bcd" },
+    { path = "full_ifrs_mx/linkbases/mx_extension/pre_mx_extension_2019-01-01_role-700000.xml", sha256 = "36349b1eda9d28b79e22ce20ac6ececab5d46972afa0cf7f28b148640fcfdeb9" },
+    { path = "full_ifrs_mx/linkbases/mx_extension/pre_mx_extension_2019-01-01_role-700002.xml", sha256 = "5793a3dc7a8e6be722e24688cc27150a31e291e5709516036d3888a6d67b6425" },
+    { path = "full_ifrs_mx/linkbases/mx_extension/pre_mx_extension_2019-01-01_role-700003.xml", sha256 = "1a4413c6df4cbb7f90ccf5b8f6aff634435603b9695e699f7c1fff76911f2193" },
+    { path = "full_ifrs_mx/linkbases/mx_extension/pre_mx_extension_2019-01-01_role-800001.xml", sha256 = "875e5457a9b012e7b9e2bc8cf805ae3f896c3065acca5b1e8eb6239c80968fa6" },
+    { path = "full_ifrs_mx/linkbases/mx_extension/pre_mx_extension_2019-01-01_role-800003.xml", sha256 = "5224102baec751be11d4495ad212c0042ed289a1e43da433d8b1e76cf29f1fbd" },
+    { path = "full_ifrs_mx/linkbases/mx_extension/pre_mx_extension_2019-01-01_role-800005.xml", sha256 = "5ca5d7da6c23135e7d454a19821f93fc5976663916bf4d814198d832363bd09f" },
+    { path = "full_ifrs_mx/linkbases/mx_extension/pre_mx_extension_2019-01-01_role-800007.xml", sha256 = "e0953408af5bf237f3fa74e89d35b141333e1314a305858c094d0d331a6f40bb" },
+    { path = "full_ifrs_mx/linkbases/mx_extension/rol_mx_extension_2019-01-01.xsd", sha256 = "b9a2afffbd961128370d570b7f21d588e0b9ea40f01d4b6deb642b411da1ad51" },
+]
+
+[[versions]]
+# A report names its version in the address of its schema.
+id = "mx-ifrs-2014-12-05"
+files = [
+    { path = "ifrs_mx_20141205/full_ifrs_mx/labels_mx/lab_full_ifrs_mx-es_2014-12-05.xml", sha256 = "4f7c3e7782bfe3b8ead45ad7ac22efd7855ae50f3f01e7e01cb1a7639207934d" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/ias_1/pre_ias_1_2014-03-05_role-110000.xml", sha256 = "d3419b9c41ef3da00990395df83be5f83296ee61b178cc30a4ed9b684200cfa7" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/ias_1/pre_ias_1_2014-03-05_role-210000.xml", sha256 = "9afc105ecb651744a9aa0ff0c4961a9a690c8fb925cb42a0e40fcf220e828b40" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/ias_1/pre_ias_1_2014-03-05_role-310000.xml", sha256 = "adc82f06d6843e0058ce02df8980b4f99f1b2eb335b79348c7716ca3a8359b6b" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/ias_1/pre_ias_1_2014-03-05_role-410000.xml", sha256 = "d7765d6e9f112f04735f102c54c41d627a77ca75f1ad5a6991344ceebefa0e24" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/ias_1/pre_ias_1_2014-03-05_role-610000.xml", sha256 = "de5f8fc7856f51960d04ead8e89df648b2ef647bde834c0969d15f8fc9291bfe" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/ias_1/pre_ias_1_2014-03-05_role-800100.xml", sha256 = "433c064001119c821412840ddbd9d8fd93b4bfb6b0e222a56f9b22e5f9a95605" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/ias_1/pre_ias_1_2014-03-05_role-800200.xml", sha256 = "a091223a96107f27d191d413e77421fe529b239a1edd51268c2d32016cd10268" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/ias_1/pre_ias_1_2014-03-05_role-800500.xml", sha256 = "050bdd8c1a5f9acea1c61b3bcb5ef1dce59608f089e90bf5e61b07379c23eaf8" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/ias_1/pre_ias_1_2014-03-05_role-800600.xml", sha256 = "72f7d58da7fb5c44964e94166638b749eba39cf918ac09b5e368473a8acc6fb7" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/ias_1/rol_ias_1_2014-03-05.xsd", sha256 = "11594120e536f5c2f81d605588f2385d085b48b95b292625747265038b29bcde" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/ias_34/pre_ias_34_2014-03-05_role-813000.xml", sha256 = "8f91573987e9a0eaee25b73ba2f8ba65f3d60b8086f60ebb142479b1b4fcb4a6" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/ias_34/rol_ias_34_2014-03-05.xsd", sha256 = "d1ec9f0c585f7b07aeb1052f5d14d2cddd756ef97659116c345f6992c0adf820" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/ias_7/pre_ias_7_2014-03-05_role-520000.xml", sha256 = "67d1caa6963e351937a491ee0bb0753cf2760360b0395018081ec2fe72ed58b1" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/ias_7/rol_ias_7_2014-03-05.xsd", sha256 = "41733ebaaa195ef7b86885ccd99c751379b4b5aa24a838c5d0ea39a39c0daec5" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/mx_extension/pre_mx_extension_2014-12-05_role-700000.xml", sha256 = "b1ec2319ae6be177ea4bab672105dd8683930aea5dc41ee6e5a50d064fc3e02c" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/mx_extension/pre_mx_extension_2014-12-05_role-700002.xml", sha256 = "3b774e2224112946254ee9c6079ae49d67bac5198d30b84e1a8181505a7c3e82" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/mx_extension/pre_mx_extension_2014-12-05_role-700003.xml", sha256 = "13765ebd0c2dfd7a65e68f5deb043cd47ac30805890450883ea25c6208883a4a" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/mx_extension/pre_mx_extension_2014-12-05_role-800001.xml", sha256 = "2b05480f2a91db94d6854751d5aa5bea8734720aeb95b3ec32771c38eb8fda5f" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/mx_extension/pre_mx_extension_2014-12-05_role-800003.xml", sha256 = "2e540e249bd7fbf7b3e9c392ce54d582de654987c23da202f6b003fe111a2109" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/mx_extension/pre_mx_extension_2014-12-05_role-800005.xml", sha256 = "7a23c8758edaa8d3878bbce7b0c29ad6b349b21138b34d5ab87a08c28aaee925" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/mx_extension/pre_mx_extension_2014-12-05_role-800007.xml", sha256 = "102828322c3d60603e41e817386e1b28f863bcd8a1be2e16e4fabb4b5f6a95c9" },
+    { path = "ifrs_mx_20141205/full_ifrs_mx/linkbases/mx_extension/rol_mx_extension_2014-12-05.xsd", sha256 = "7e2f040fcb803f5e104c937cf9c665263a5b701d05e9d2d2926015ce648e1ead" },
+]

@@ -13,6 +13,7 @@ use crate::config::Settings;
 use crate::definitions::{Definition, sources};
 use crate::files::sha256;
 use crate::folders::Folders;
+use crate::grimoire::Grimoire;
 use crate::records::{Listing, Pace, Records};
 use crate::{Error, Result};
 
@@ -45,6 +46,26 @@ pub struct Job {
     pub target: Target,
     /// Identifier at the source.
     pub report: String,
+    /// Day and time at the source, as ISO 8601 text.
+    pub received: String,
+    /// Address of the report, if the source lists it.
+    pub address: Option<String>,
+}
+
+impl Job {
+    /// Makes the work for a listed report.
+    #[must_use]
+    pub fn new(listing: &Listing) -> Self {
+        Self {
+            target: Target {
+                company: listing.company.clone(),
+                quarter: listing.quarter,
+            },
+            report: listing.report.clone(),
+            received: listing.received.clone(),
+            address: listing.address.clone(),
+        }
+    }
 }
 
 /// Finds a source of a mode.
@@ -79,11 +100,25 @@ pub fn prepare(
     order.targets.sort();
     order.targets.dedup();
     let listings = first_listings(records, definition.id)?;
-    let here: HashSet<String> = records
+    // A stopped run can name a quarter that had only another document. There is nothing to get for it.
+    let empty = records.targets_of_others(definition.id)?;
+    order
+        .targets
+        .retain(|target| listings.contains_key(target) || !empty.contains(target));
+    let mut here: HashSet<String> = records
         .originals(definition.id)?
         .into_iter()
         .map(|original| original.report)
         .collect();
+    if let (true, Some(folder)) = (definition.companies.is_empty(), &settings.finance_grimoire) {
+        let companies = Grimoire::new(folder.clone()).companies()?;
+        here.extend(
+            companies
+                .into_iter()
+                .flat_map(|company| company.reports)
+                .map(|report| report.id),
+        );
+    }
     let mut wanted = Vec::new();
     for target in &order.targets {
         let listing = listings.get(target).ok_or_else(|| {
@@ -102,12 +137,14 @@ pub fn prepare(
         groups: count(groups.len()),
         reports: count(wanted.len()),
     };
+    let sizes = groups.iter().map(|group| count(group.jobs.len())).collect();
     let blocked = blocked(folders, settings, records, &definition, work)?;
     let plan = Plan {
         fingerprint: fingerprint(&order, work, already_here)?,
         since_rest: since_rest(&definition.pipeline, records.pace(definition.id)?, now),
         order,
         work,
+        groups: sizes,
         already_here,
         blocked,
     };
@@ -193,10 +230,7 @@ fn group(definition: &Definition, wanted: &[(&Target, &Listing)]) -> Vec<Group> 
                 year: year.0.map(str::to_owned),
                 jobs: reports
                     .into_iter()
-                    .map(|(target, listing)| Job {
-                        target: target.clone(),
-                        report: listing.report.clone(),
-                    })
+                    .map(|(_, listing)| Job::new(listing))
                     .collect(),
             }
         })
@@ -246,12 +280,28 @@ pub fn original_path(definition: &Definition, job: &Job) -> Result<String> {
         .file_ending
         .as_deref()
         .ok_or_else(|| Error::form(definition.id)("the ending of its files is missing"))?;
-    let parts = [
+    let file = format!("{}.{ending}", job.report);
+    join(&[definition.id, &job.target.company, &quarter, &file])
+}
+
+/// Returns the path of one of the files of a report that has a folder. The end of its address is its name.
+///
+/// # Errors
+///
+/// Fails if a name could leave the folder.
+pub fn file_path(definition: &Definition, job: &Job, address: &str) -> Result<String> {
+    let quarter = job.target.quarter.to_string();
+    let name = address.rsplit('/').next().unwrap_or_default();
+    join(&[
         definition.id,
         &job.target.company,
         &quarter,
-        &format!("{}.{ending}", job.report),
-    ];
+        &job.report,
+        name,
+    ])
+}
+
+fn join(parts: &[&str]) -> Result<String> {
     for part in parts {
         let safe = !part.starts_with('.')
             && !part.is_empty()
@@ -373,7 +423,7 @@ mod tests {
         assert_eq!((plan.work.groups, plan.work.reports), (3, 4));
         assert_eq!(plan.order.wait.from, Seconds::whole(30));
         assert_eq!(plan.order.practice, None, "a real source has no practice");
-        assert_eq!(plan.blocked, Some(Blocked::NoScript));
+        assert_eq!(plan.blocked, None);
         let again = prepare(&folders, &settings, &records, plan.order.clone(), now).unwrap();
         assert_eq!(again.plan.fingerprint, plan.fingerprint);
         let unknown = order(&[("WALMEX", "2019-Q1")]);
@@ -418,6 +468,8 @@ mod tests {
                 &Job {
                     target: target("AMX", "2025-Q1"),
                     report: report.to_owned(),
+                    received: String::new(),
+                    address: None,
                 },
             )
         };

@@ -1,9 +1,11 @@
-# The reports of companies of the United States, in EDGAR, the public system of the SEC. The pipeline of Finance
-# Grimoire runs these steps.
+# The reports of companies of the United States, in EDGAR, the public system of the SEC. The app also shows the reports
+# that Finance Grimoire already has, and never asks for them again.
 name = { en = "SEC", es = "SEC" }
 site = "https://www.sec.gov/search-filings"
 region = "us"
-script = "elsewhere"
+script = "working"
+# The SEC asks programs for a name and an address where it can write to their maintainer.
+client = "Finance Grimoire contact@opengrimoire.org"
 
 [pipeline]
 group = { en = "company", es = "empresa" }
@@ -16,7 +18,7 @@ each = "group"
 requests = 1
 wait_times = 1
 name = { en = "List", es = "Lista" }
-detail = { en = "Asks for the list of all reports of one company.", es = "Pide la lista de todos los reportes de una empresa." }
+detail = { en = "Asks for the list of the newest reports of one company.", es = "Pide la lista de los reportes más nuevos de una empresa." }
 
 [[pipeline.steps]]
 kind = "page"

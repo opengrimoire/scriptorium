@@ -300,12 +300,14 @@ texts! {
     save_copy: "Save a copy", "Guardar una copia";
     save_copy_help: "The stored original, compared with its checksum. Do not open a file that you do not trust.", "El original guardado, comparado con su suma de verificación. No abras un archivo en el que no confías.";
     saving: "Saving", "Guardando";
+    skipped: "Not a report", "No es un reporte";
     copy_saved: "Saved", "Guardada";
     copy_failed: "Not saved", "No se guardó";
     income: "Income", "Resultados";
     balance: "Balance sheet", "Balance";
     cash_flow: "Cash flow", "Flujo de efectivo";
     other_sections: "More", "Más";
+    no_section: "Without a section", "Sin sección";
     no_numbers: "No extracted numbers yet", "Aún no hay números extraídos";
     earlier: "Earlier quarter", "Trimestre anterior";
     later: "Later quarter", "Trimestre siguiente";

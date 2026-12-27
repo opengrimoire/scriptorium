@@ -2,6 +2,7 @@
 //!
 //! A write returns only when it is on the disk, so a power cut cannot hide a request that went out.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -15,13 +16,14 @@ use scriptorium_protocol::{
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::plan::Job;
 use crate::{Error, Result};
 
 /// Time that a process waits for another one that writes.
 const BUSY: Duration = Duration::from_secs(10);
 
 /// The changes of the form of the records, in order. An old file gets the ones that it does not have.
-const FORMS: [&str; 1] = ["
+const FORMS: [&str; 2] = ["
 CREATE TABLE listings (
     source TEXT NOT NULL,
     report TEXT NOT NULL,
@@ -86,6 +88,28 @@ CREATE TABLE refusals (
     detail TEXT NOT NULL,
     PRIMARY KEY (source, at)
 ) STRICT;
+", "
+-- The files of a report that has more than one. The report is an original when all of them are here.
+CREATE TABLE files (
+    source TEXT NOT NULL,
+    report TEXT NOT NULL,
+    path TEXT NOT NULL UNIQUE,
+    bytes INTEGER NOT NULL,
+    checksum TEXT NOT NULL,
+    address TEXT NOT NULL,
+    saved TEXT NOT NULL,
+    run INTEGER NOT NULL REFERENCES runs (id)
+) STRICT;
+CREATE INDEX files_of_reports ON files (source, report);
+-- Listed documents that are not reports, with what the source calls them.
+CREATE TABLE others (
+    source TEXT NOT NULL,
+    report TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    found TEXT NOT NULL,
+    run INTEGER NOT NULL REFERENCES runs (id),
+    PRIMARY KEY (source, report)
+) STRICT;
 "];
 
 /// A report that a source listed.
@@ -126,6 +150,29 @@ pub struct Original {
     pub saved: Timestamp,
     /// Name and version of the script.
     pub script: String,
+}
+
+/// One of the files of a report that has more than one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct File {
+    /// Path below the folder of the originals, with `/`.
+    pub path: String,
+    /// Size of the file.
+    pub bytes: u64,
+    /// SHA-256 of the file.
+    pub checksum: String,
+    /// Address that gave the file.
+    pub address: String,
+    /// When it was saved.
+    pub saved: Timestamp,
+}
+
+impl File {
+    /// Name of the file, without its folder.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or_default()
+    }
 }
 
 /// When a source got its last request.
@@ -244,7 +291,36 @@ impl Records {
         })
     }
 
-    /// Returns what a source listed. In each quarter, the first report goes first.
+    /// Adds the reports that the records do not have yet, after the others of their quarter. Returns how many.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the records cannot be written.
+    pub fn add_new_listings(&mut self, source: &str, listings: &[Listing]) -> Result<usize> {
+        self.change(|transaction| {
+            let mut statement = transaction.prepare(
+                "INSERT INTO listings (source, report, company, quarter, received, title, address, rank)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 1 + coalesce(max(rank), 0) FROM listings
+                 WHERE source = ?1 AND company = ?3 AND quarter = ?4
+                 ON CONFLICT (source, report) DO NOTHING",
+            )?;
+            let mut added = 0;
+            for listing in listings {
+                added += statement.execute(params![
+                    source,
+                    listing.report,
+                    listing.company,
+                    listing.quarter.to_string(),
+                    listing.received,
+                    listing.title,
+                    listing.address,
+                ])?;
+            }
+            Ok(added)
+        })
+    }
+
+    /// Returns the reports that a source listed. In each quarter, the first report goes first.
     ///
     /// # Errors
     ///
@@ -252,7 +328,8 @@ impl Records {
     pub fn listings(&self, source: &str) -> Result<Vec<Listing>> {
         let mut statement = self.connection.prepare(
             "SELECT report, company, quarter, received, title, address, rank FROM listings
-             WHERE source = ?1 ORDER BY company, quarter, rank, received, report",
+             WHERE source = ?1 AND report NOT IN (SELECT report FROM others WHERE source = ?1)
+             ORDER BY company, quarter, rank, received, report",
         )?;
         let rows = statement.query_map([source], |row| {
             Ok(Listing {
@@ -291,6 +368,28 @@ impl Records {
                 address: row.get(6)?,
                 saved: row.get::<_, Text<Timestamp>>(7)?.0,
                 script: row.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Returns the files of a report that has more than one, in the order in which they came.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the records cannot be read.
+    pub fn files(&self, source: &str, report: &str) -> Result<Vec<File>> {
+        let mut statement = self.connection.prepare(
+            "SELECT path, bytes, checksum, address, saved FROM files
+             WHERE source = ?1 AND report = ?2 ORDER BY rowid",
+        )?;
+        let rows = statement.query_map([source, report], |row| {
+            Ok(File {
+                path: row.get(0)?,
+                bytes: row.get(1)?,
+                checksum: row.get(2)?,
+                address: row.get(3)?,
+                saved: row.get::<_, Text<Timestamp>>(4)?.0,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -519,6 +618,15 @@ impl Records {
         })
     }
 
+    /// Writes that a source got a request, or that its answer came, outside of a run.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the records cannot be written. Then the request must not go out.
+    pub fn note_pace(&mut self, source: &str, now: Timestamp, since_rest: u32) -> Result<()> {
+        self.change(|transaction| set_pace(transaction, source, now, since_rest))
+    }
+
     /// Writes the answer of a source. The next wait counts from it.
     ///
     /// # Errors
@@ -541,6 +649,100 @@ impl Records {
         })
     }
 
+    /// Adds one of the files of a report that has more than one.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the records cannot be written.
+    pub fn add_file(
+        &mut self,
+        run: RunId,
+        source: &str,
+        report: &str,
+        target: &Target,
+        file: &File,
+    ) -> Result<()> {
+        self.change(|transaction| {
+            transaction.execute(
+                "INSERT INTO files (source, report, path, bytes, checksum, address, saved, run)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    source,
+                    report,
+                    file.path,
+                    file.bytes,
+                    file.checksum,
+                    file.address,
+                    file.saved.to_string(),
+                    run,
+                ],
+            )?;
+            add_bytes(transaction, run, file.bytes)?;
+            let event = Event::Saved {
+                path: file.path.clone(),
+                bytes: file.bytes,
+                checksum: file.checksum.clone(),
+            };
+            add_entry(transaction, run, file.saved, Some(target), &event)
+        })
+    }
+
+    /// Adds a report whose files are all in the records. `original` has its main file, and the size of all.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the records cannot be written.
+    pub fn complete(&mut self, run: RunId, source: &str, original: &Original) -> Result<()> {
+        self.change(|transaction| insert_original(transaction, run, source, original))
+    }
+
+    /// Returns the quarters that have a listed document that is not a report.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the records cannot be read.
+    pub fn targets_of_others(&self, source: &str) -> Result<HashSet<Target>> {
+        let mut statement = self.connection.prepare(
+            "SELECT company, quarter FROM listings JOIN others USING (source, report) WHERE source = ?1",
+        )?;
+        let rows = statement.query_map([source], |row| {
+            Ok(Target {
+                company: row.get(0)?,
+                quarter: row.get::<_, Text<Quarter>>(1)?.0,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Records that a document of a list is not a report. The lists do not show it again.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the records cannot be written.
+    pub fn add_other(
+        &mut self,
+        run: RunId,
+        source: &str,
+        job: &Job,
+        kind: String,
+        now: Timestamp,
+    ) -> Result<()> {
+        self.change(|transaction| {
+            transaction.execute(
+                "INSERT INTO others (source, report, kind, found, run) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (source, report) DO NOTHING",
+                params![source, job.report, kind, now.to_string(), run],
+            )?;
+            add_entry(
+                transaction,
+                run,
+                now,
+                Some(&job.target),
+                &Event::Skipped { kind },
+            )
+        })
+    }
+
     /// Adds an original that is on the disk.
     ///
     /// # Errors
@@ -548,28 +750,8 @@ impl Records {
     /// Fails if the records cannot be written.
     pub fn add_original(&mut self, run: RunId, source: &str, original: &Original) -> Result<()> {
         self.change(|transaction| {
-            transaction.execute(
-                "INSERT INTO originals
-                 (source, report, company, quarter, path, bytes, checksum, address, saved, script, run)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![
-                    source,
-                    original.report,
-                    original.target.company,
-                    original.target.quarter.to_string(),
-                    original.path,
-                    original.bytes,
-                    original.checksum,
-                    original.address,
-                    original.saved.to_string(),
-                    original.script,
-                    run,
-                ],
-            )?;
-            transaction.execute(
-                "UPDATE runs SET saved = saved + 1, bytes = bytes + ?2 WHERE id = ?1",
-                params![run, original.bytes],
-            )?;
+            insert_original(transaction, run, source, original)?;
+            add_bytes(transaction, run, original.bytes)?;
             add_entry(
                 transaction,
                 run,
@@ -680,4 +862,78 @@ fn renew(connection: &mut Connection) -> Result<()> {
     transaction.pragma_update(None, "user_version", FORMS.len())?;
     transaction.commit()?;
     Ok(())
+}
+
+fn insert_original(
+    transaction: &Transaction<'_>,
+    run: RunId,
+    source: &str,
+    original: &Original,
+) -> Result<()> {
+    transaction.execute(
+        "INSERT INTO originals
+         (source, report, company, quarter, path, bytes, checksum, address, saved, script, run)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            source,
+            original.report,
+            original.target.company,
+            original.target.quarter.to_string(),
+            original.path,
+            original.bytes,
+            original.checksum,
+            original.address,
+            original.saved.to_string(),
+            original.script,
+            run,
+        ],
+    )?;
+    transaction.execute("UPDATE runs SET saved = saved + 1 WHERE id = ?1", [run])?;
+    Ok(())
+}
+
+fn add_bytes(transaction: &Transaction<'_>, run: RunId, bytes: u64) -> Result<()> {
+    transaction.execute(
+        "UPDATE runs SET bytes = bytes + ?2 WHERE id = ?1",
+        params![run, bytes],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_old_file_keeps_its_content() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("records.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(FORMS[0]).unwrap();
+        old.pragma_update(None, "user_version", 1).unwrap();
+        old.execute(
+            "INSERT INTO listings (source, report, company, quarter, received, title, rank)
+             VALUES ('sec', '1', 'alfa', '2011-Q2', '2011-08-01', '10-Q', 1)",
+            [],
+        )
+        .unwrap();
+        drop(old);
+
+        let mut records = Records::open(&path).unwrap();
+        let mut listing = records.listings("sec").unwrap().pop().unwrap();
+        assert_eq!(listing.report, "1");
+        assert!(records.files("sec", "1").unwrap().is_empty());
+        let known = listing.clone();
+        listing.report = "2".to_owned();
+        let news = [known, listing];
+        assert_eq!(records.add_new_listings("sec", &news).unwrap(), 1);
+        assert_eq!(records.add_new_listings("sec", &news).unwrap(), 0);
+        let ranks: Vec<_> = records
+            .listings("sec")
+            .unwrap()
+            .into_iter()
+            .map(|listing| (listing.report, listing.rank))
+            .collect();
+        assert_eq!(ranks, [("1".to_owned(), 1), ("2".to_owned(), 2)]);
+    }
 }

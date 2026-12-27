@@ -2,7 +2,7 @@
 
 Scriptorium collects public data from official sources, shows what is saved, missing or expected next, and records where every file came from. It is the shared source of data for all Open Grimoire projects. It is free and open source (Apache 2.0).
 
-The app shows the data that exists and runs a practice source with invented data. No script contacts a real source yet.
+The app shows the data that exists, runs a practice source with invented data, and gets the reports of CNBV (Mexico) and the SEC (United States) with real scripts. Finance Grimoire still has its own pipeline for the reports of the SEC since 2016, and the app never asks for those again.
 
 ## How to read this file
 
@@ -60,10 +60,10 @@ Scriptorium does that work once, in the open:
 - Each file has a record: source, address, date, version of the script and checksum.
 - A comparison can use a small random sample. The app never sends a report by itself.
 - Build only the sources of finance now. Move the United States pipeline out of Finance Grimoire only after the design works with Mexico.
+- `ureq` sends the requests, because it is small and blocking, and one run sends one request at a time. `rustls` with the root certificates of Mozilla checks the server. `zip` and `roxmltree` read the files of a source. All of them are established, and a source never adds its own library.
 
 **Open:**
 
-- The library that sends the requests of a real script.
 - Where the published files are, and which project signs them.
 
 ## Rules for sources
@@ -143,9 +143,12 @@ The collector also has commands of its own:
 
 - `scriptorium-collector import-cnbv <list> <first quarter>` reads a list of reports that the maintainer already has.
 - `scriptorium-collector import-sec <folder>` reads the lists of the SEC that the maintainer already has, with one folder for each SEC number, as in `~/.local/share/scriptorium/lists/sec/`. It needs the companies of Finance Grimoire. `sources/sec/lists.toml` has the corrections of these lists.
+- `scriptorium-collector names-cnbv <version>` gets the public files with the names and the order of the lines of the reports of CNBV, one request for each file, with the waits of CNBV. It never asks for a file that is here.
 - `scriptorium-collector note-refusal <source> <time> <detail>` records a refusal that happened outside the program.
 
 The data is in `~/.local/share/scriptorium/` and the configuration in `~/.config/scriptorium/`. `SCRIPTORIUM_DATA` and `SCRIPTORIUM_CONFIG` replace them. The setting `finance_grimoire` in `collector.toml` is the folder with the data of the United States, and the collector only reads it.
+
+`other_documents` in `sources/cnbv/taxonomy.toml` names the taxonomies of documents that companies send in the place of a report, for example a press release. A run keeps such a file and goes on. Any other document stops the run, until a person looks at it and adds its taxonomy to the list or continues the run. Such a file never counts as the report of its quarter.
 
 `sources/<source>/example.toml` has the real report that the drawings of the steps show in the Pipelines view (`crates/app/src/scenes.rs`). Each value comes from the saved originals or, for the header of CNBV, from the page itself. `[page]` has the real font and the shared colors of the pages of the source, the same in both themes. The colors of the header and the controls of CNBV are in `scenes/stiv.rs`. The pages of the SEC use the font of each system, so they keep the font of the app. The controls work as the real ones: `scenes/pages.rs` draws the pages of the SEC, and `scenes/stiv.rs` those of CNBV. A source without this file shows only the text of each step.
 

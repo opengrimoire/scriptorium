@@ -4,11 +4,14 @@ use std::io::{stdin, stdout};
 use std::process::ExitCode;
 
 use jiff::Timestamp;
+use scriptorium_collector::cnbv::names::{self, List};
 use scriptorium_collector::config::Settings;
+use scriptorium_collector::engine::RealWorld;
 use scriptorium_collector::folders::Folders;
 use scriptorium_collector::grimoire::Grimoire;
+use scriptorium_collector::plan::find_source;
 use scriptorium_collector::records::Records;
-use scriptorium_collector::{Error, Result, import, serve, work};
+use scriptorium_collector::{Error, Result, cnbv, import, serve, work};
 
 const HELP: &str = "\
 Use: scriptorium-collector <command>
@@ -17,6 +20,7 @@ Use: scriptorium-collector <command>
   work [--practice]                       Follow the plan in standard input. Only `serve` uses it.
   import-cnbv <list.tsv> <first quarter>  Add the reports that an earlier search found.
   import-sec <folder>                     Add the reports in the lists of the SEC that are in a folder.
+  names-cnbv <version>                    Get the files with the names of the lines of the reports of CNBV.
   note-refusal <source> <time> <detail>   Add a refusal that happened before this program existed.
 ";
 
@@ -57,6 +61,21 @@ fn run(arguments: &[&str]) -> Result<()> {
                 added.reports, added.without_period
             );
             Ok(())
+        }
+        ["names-cnbv", version] => {
+            let folders = Folders::of_person(false)?;
+            let settings = Settings::read(&folders.settings())?;
+            let definition = find_source(false, cnbv::SOURCE)?;
+            let count = List::tracked()?.count_missing(&folders, version)?;
+            println!("{count} files, one request for each one");
+            names::get(
+                &folders,
+                &settings,
+                &definition,
+                &mut RealWorld,
+                version,
+                |file| println!("{} {file}", Timestamp::now()),
+            )
         }
         ["note-refusal", source, time, detail] => {
             let time = time.parse().map_err(Error::form("the time"))?;

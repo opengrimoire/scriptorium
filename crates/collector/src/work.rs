@@ -7,13 +7,16 @@ use std::time::Duration;
 use jiff::Timestamp;
 use scriptorium_protocol::{Failure, FailureKind, Plan, Reply, RunId};
 
+use crate::cnbv::{self, CnbvScript};
 use crate::config::Settings;
-use crate::engine::{Engine, RealWorld};
+use crate::engine::{Engine, Memory, RealWorld, Script};
 use crate::folders::Folders;
+use crate::grimoire::Grimoire;
 use crate::plan::{Prepared, prepare};
 use crate::practice::{self, PracticeScript};
 use crate::records::Records;
 use crate::recovery::{SourceLock, lock, recover_source};
+use crate::sec::{self, SecScript};
 use crate::{Error, Result};
 
 /// A process that looks for interrupted runs holds the lock for a moment, so one more try can work.
@@ -96,23 +99,32 @@ fn take(folders: &Folders, source: &str) -> Result<SourceLock> {
 
 fn follow(folders: &Folders, mut run: Started) -> Result<()> {
     let plan = &run.prepared.plan;
-    // Only the invented source has a script. A real one would be chosen here.
-    if run.prepared.definition.id != practice::SOURCE {
-        return Err(Error::NotFound(format!(
-            "the script of {}",
-            run.prepared.definition.id
-        )));
-    }
-    let mut script =
-        PracticeScript::new(plan.order.practice.unwrap_or_default(), plan.work.reports);
+    let definition = &run.prepared.definition;
+    let mut script: Box<dyn Script> = match definition.id {
+        practice::SOURCE => Box::new(PracticeScript::new(
+            plan.order.practice.unwrap_or_default(),
+            plan.work.reports,
+        )),
+        cnbv::SOURCE => Box::new(CnbvScript::new(definition)?),
+        sec::SOURCE => {
+            let folder = run
+                .settings
+                .finance_grimoire
+                .clone()
+                .ok_or_else(|| Error::NotFound("the folder of Finance Grimoire".to_owned()))?;
+            Box::new(SecScript::new(definition, Grimoire::new(folder).filers()?)?)
+        }
+        other => return Err(Error::NotFound(format!("the script of {other}"))),
+    };
     Engine {
         world: &mut RealWorld,
-        script: &mut script,
+        script: &mut *script,
         records: &mut run.records,
         folders,
         settings: &run.settings,
         prepared: &run.prepared,
         run: run.id,
+        memory: Memory::default(),
     }
     .work()
 }

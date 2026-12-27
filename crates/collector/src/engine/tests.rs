@@ -58,15 +58,15 @@ struct Spy {
 }
 
 impl Script for Spy {
-    fn address(&self, step: StepKind, group: &Group, job: Option<&Job>) -> Result<String> {
-        self.script.address(step, group, job)
+    fn address(&mut self, call: &Call<'_>) -> Result<Option<String>> {
+        self.script.address(call)
     }
 
-    fn ask(&mut self, step: StepKind, group: &Group, job: Option<&Job>) -> Reaction {
+    fn ask(&mut self, call: &Call<'_>, address: &str) -> Reaction {
         let mut sent = self.sent.take();
         sent.push(self.clock.get());
         self.sent.set(sent);
-        self.script.ask(step, group, job)
+        self.script.ask(call, address)
     }
 }
 
@@ -141,6 +141,7 @@ impl Setup {
             settings: &self.settings,
             prepared: &prepared,
             run,
+            memory: Memory::default(),
         }
         .work()
         .unwrap();
@@ -183,14 +184,15 @@ fn a_run_takes_the_time_that_its_plan_says() {
     let run = setup.run(order, ALWAYS, nobody());
     assert_eq!(run.state, RunState::Finished);
     assert_eq!((run.plan.work.groups, run.plan.work.reports), (6, 12));
-    let estimate = pipeline.estimate(run.plan.work, run.plan.order.wait, 0);
+    let estimate = run.plan.estimate(&pipeline);
     assert_eq!(run.requests, estimate.requests);
     assert_eq!(run.saved, 12);
     assert!(estimate.rests > 0);
     let sent = setup.sent.take();
-    assert_eq!(sent.len(), 30);
+    // Two sessions, six searches, and two requests for each report.
+    assert_eq!(sent.len(), 32);
     // Nothing went out before the first request, so it does not wait.
-    let first_wait = 2.0;
+    let first_wait = 1.0;
     let took = setup.clock.get().duration_since(start).as_secs_f64();
     assert!((took - (estimate.shortest - first_wait)).abs() < 1e-6);
     for pair in sent.windows(2) {
@@ -211,7 +213,12 @@ fn a_problem_stops_the_run_and_what_is_saved_stays() {
             nobody(),
         );
         assert_eq!(run.state, RunState::Stopped { reason });
-        assert_eq!((run.saved, run.requests), (1, 4), "no request after it");
+        assert_eq!((run.saved, run.requests), (1, 5), "no request after it");
+        let kept = setup.folders.unexpected().join(SOURCE).join("1/answer");
+        assert!(
+            std::fs::metadata(kept).unwrap().len() > 0,
+            "the answer stays"
+        );
         let records = setup.records();
         let refusals = usize::from(reason == StopReason::Refused);
         assert_eq!(records.refusals(SOURCE).unwrap().len(), refusals);
@@ -242,6 +249,59 @@ fn a_run_with_reviews_waits_for_a_person() {
     let run = setup.run(order, ALWAYS, person);
     assert_eq!(run.state, RunState::Finished);
     assert_eq!((run.saved, run.plan.already_here), (2, 2));
+}
+
+/// The kinds of the requests of a run in their order, with an R for each rest.
+fn story(setup: &Setup, run: &Run) -> String {
+    let steps = find_source(true, SOURCE).unwrap().pipeline.steps;
+    let log = setup.records().log(run.id, 0).unwrap();
+    log.into_iter()
+        .filter_map(|entry| match entry.event {
+            Event::Request { step, .. } => Some(match steps[usize::from(step)].kind {
+                StepKind::Open => 'O',
+                StepKind::Search => 'S',
+                StepKind::Page => 'p',
+                StepKind::File => 'f',
+                other => panic!("{other:?} is not a request"),
+            }),
+            Event::Waited { rest: true, .. } => Some('R'),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_rest_comes_before_a_group_and_the_session_starts_again() {
+    let setup = Setup::new();
+    let quarters = [
+        "2023-Q1", "2023-Q2", "2024-Q1", "2024-Q2", "2025-Q1", "2025-Q2",
+    ];
+    let run = setup.run(setup.order(&quarters, Practice::Good), ALWAYS, nobody());
+    // The limit is 20 requests. The fourth group would end with 21.
+    assert_eq!(story(&setup, &run), "OSpfpfSpfpfSpfpfROSpfpfSpfpfSpfpf");
+}
+
+#[test]
+fn a_long_review_starts_the_session_and_the_search_again() {
+    for (seconds, expected) in [(30, "OSpfpf"), (90, "OSpfOSpf")] {
+        let setup = Setup::new();
+        let mut order = setup.order(&["2025-Q1", "2025-Q2"], Practice::Good);
+        order.targets.truncate(2);
+        order.review = true;
+        let mut accept = setup.person(&[Command::Accept]);
+        let records = setup.records();
+        let clock = setup.clock.clone();
+        let person = Box::new(move || {
+            let run = records.runs().unwrap().remove(0);
+            let asked = records.log(run.id, 0).unwrap().pop().unwrap().at;
+            if clock.get().duration_since(asked).as_secs() >= seconds {
+                accept();
+            }
+        });
+        let run = setup.run(order, ALWAYS, person);
+        assert_eq!(run.state, RunState::Finished);
+        assert_eq!(story(&setup, &run), expected);
+    }
 }
 
 #[test]

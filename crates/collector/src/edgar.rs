@@ -100,6 +100,8 @@ impl Notes {
 /// The first page of the list of a company, with the newest reports.
 #[derive(Deserialize)]
 struct FirstPage {
+    #[serde(default)]
+    cik: String,
     filings: Filings,
 }
 
@@ -178,33 +180,96 @@ pub fn reports(
     filers: &[Filer],
     notes: &Notes,
 ) -> Result<Found> {
-    let mut found = Found::default();
-    let mut reports = BTreeMap::new();
+    let mut lists = Lists::new(company, notes);
     for filer in notes.predecessors(company).chain(filers.iter().cloned()) {
         for page in pages(folders, filer.cik)? {
-            let wrong = |detail: String| Error::form(format!("a list of {company}"))(detail);
-            let rows = page
-                .rows()
-                .ok_or_else(|| wrong("its columns are not equally long".to_owned()))?;
-            for row in rows.filter(|row| FORMS.contains(&row.form)) {
-                let day = |text: &str| {
-                    text.parse::<Date>()
-                        .map_err(|error| wrong(format!("{}: {error}", row.report)))
-                };
-                if !is_report(row.report) {
-                    return Err(wrong(format!("{:?} is not a report", row.report)));
-                }
-                if !filer.covers(day(row.sent)?) {
-                    continue;
-                }
-                if row.period.is_empty() {
-                    found.without_period.push(row.report.to_owned());
-                    continue;
-                }
-                let period = notes.period(row.report, day(row.period)?);
-                let quarter = Quarter::of_period_end(period)
-                    .ok_or_else(|| wrong(format!("{}: the period {period}", row.report)))?;
-                let listing = Listing {
+            lists.add(&filer, &page)?;
+        }
+    }
+    Ok(lists.found())
+}
+
+/// Reads the newest reports of a company from the first page of its list, as the SEC sends it.
+///
+/// `cik` is the number that the list is of. The days of its filer say which reports are of the company.
+///
+/// # Errors
+///
+/// Fails if the page is not the list of that number, or has a wrong form.
+pub fn newest(
+    content: &[u8],
+    cik: u64,
+    company: &str,
+    filers: &[Filer],
+    notes: &Notes,
+) -> Result<Vec<Listing>> {
+    let wrong = |detail: String| Error::form(format!("the list of {company}"))(detail);
+    let page: FirstPage =
+        serde_json::from_slice(content).map_err(|error| wrong(error.to_string()))?;
+    if page.cik.trim_start_matches('0') != cik.to_string() {
+        return Err(wrong(format!("it is of {:?} and not of {cik}", page.cik)));
+    }
+    let mut lists = Lists::new(company, notes);
+    for filer in notes.predecessors(company).chain(filers.iter().cloned()) {
+        if filer.cik == cik {
+            lists.add(&filer, &page.filings.recent)?;
+        }
+    }
+    Ok(lists.found().listings)
+}
+
+/// The address of the list of a company.
+#[must_use]
+pub fn list_address(site: &str, cik: u64) -> String {
+    format!("{site}/submissions/CIK{cik:010}.json")
+}
+
+/// The reports of one company, while its lists are read.
+struct Lists<'a> {
+    company: &'a str,
+    notes: &'a Notes,
+    /// The key gives the order. It also joins a report that is in two pages.
+    reports: BTreeMap<(Quarter, String, String), Listing>,
+    without_period: Vec<String>,
+}
+
+impl<'a> Lists<'a> {
+    const fn new(company: &'a str, notes: &'a Notes) -> Self {
+        Self {
+            company,
+            notes,
+            reports: BTreeMap::new(),
+            without_period: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, filer: &Filer, page: &Page) -> Result<()> {
+        let company = self.company;
+        let wrong = |detail: String| Error::form(format!("a list of {company}"))(detail);
+        let rows = page
+            .rows()
+            .ok_or_else(|| wrong("its columns are not equally long".to_owned()))?;
+        for row in rows.filter(|row| FORMS.contains(&row.form)) {
+            let day = |text: &str| {
+                text.parse::<Date>()
+                    .map_err(|error| wrong(format!("{}: {error}", row.report)))
+            };
+            if !is_report(row.report) {
+                return Err(wrong(format!("{:?} is not a report", row.report)));
+            }
+            if !filer.covers(day(row.sent)?) {
+                continue;
+            }
+            if row.period.is_empty() {
+                self.without_period.push(row.report.to_owned());
+                continue;
+            }
+            let period = self.notes.period(row.report, day(row.period)?);
+            let quarter = Quarter::of_period_end(period)
+                .ok_or_else(|| wrong(format!("{}: the period {period}", row.report)))?;
+            self.reports.insert(
+                (quarter, row.sent.to_owned(), row.report.to_owned()),
+                Listing {
                     report: row.report.to_owned(),
                     company: company.to_owned(),
                     quarter,
@@ -212,27 +277,31 @@ pub fn reports(
                     title: row.form.to_owned(),
                     address: Some(address(filer.cik, row.report, row.document)),
                     rank: 0,
-                };
-                // The key gives the order. It also joins a report that is in two pages.
-                reports.insert(
-                    (quarter, listing.received.clone(), row.report.to_owned()),
-                    listing,
-                );
-            }
+                },
+            );
         }
+        Ok(())
     }
-    let mut last = None;
-    let mut rank = 0;
-    for listing in reports.into_values() {
-        rank = if last == Some(listing.quarter) {
-            rank + 1
-        } else {
-            1
+
+    /// Gives each report its place in its quarter.
+    fn found(self) -> Found {
+        let mut found = Found {
+            listings: Vec::new(),
+            without_period: self.without_period,
         };
-        last = Some(listing.quarter);
-        found.listings.push(Listing { rank, ..listing });
+        let mut last = None;
+        let mut rank = 0;
+        for listing in self.reports.into_values() {
+            rank = if last == Some(listing.quarter) {
+                rank + 1
+            } else {
+                1
+            };
+            last = Some(listing.quarter);
+            found.listings.push(Listing { rank, ..listing });
+        }
+        found
     }
-    Ok(found)
 }
 
 /// Reads all the pages of a list.
@@ -281,7 +350,9 @@ fn address(cik: u64, report: &str, document: &str) -> String {
     }
 }
 
-fn is_report(text: &str) -> bool {
+/// Tells whether a text is the identifier of a report.
+#[must_use]
+pub fn is_report(text: &str) -> bool {
     let parts: Vec<&str> = text.split('-').collect();
     parts.len() == REPORT_PARTS.len()
         && parts.iter().zip(REPORT_PARTS).all(|(part, digits)| {
@@ -289,7 +360,9 @@ fn is_report(text: &str) -> bool {
         })
 }
 
-fn is_file_name(text: &str) -> bool {
+/// Tells whether a text is a safe name of a file.
+#[must_use]
+pub fn is_file_name(text: &str) -> bool {
     text.starts_with(|first: char| first.is_ascii_alphanumeric())
         && text
             .bytes()

@@ -3,7 +3,7 @@
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use scriptorium_protocol::{Localized, Pipeline, Quarter, ScriptState, Seconds};
+use scriptorium_protocol::{Each, Localized, Pipeline, Quarter, ScriptState, Seconds};
 
 use crate::{Error, Result};
 
@@ -66,10 +66,20 @@ pub struct Definition {
     pub pipeline: Pipeline,
     /// Data that is not a report.
     pub datasets: Vec<DatasetFile>,
-    /// Ending of the names of its original files, if this program runs the script.
+    /// Ending of the names of its original files, if each report has one file.
     pub file_ending: Option<String>,
+    /// Name that the program tells the source, if this program sends the requests.
+    pub client: Option<String>,
     /// The companies, if the file of the source lists them.
     pub companies: Vec<CompanyFile>,
+}
+
+impl Definition {
+    /// Tells whether each report has a folder with several files, and not one file.
+    #[must_use]
+    pub const fn has_folders(&self) -> bool {
+        self.file_ending.is_none()
+    }
 }
 
 /// Data that is not a report, in the folder of another program.
@@ -112,6 +122,7 @@ struct SourceFile {
     first_quarter: Option<Quarter>,
     script: ScriptState,
     file_ending: Option<String>,
+    client: Option<String>,
     pipeline: Pipeline,
     #[serde(default)]
     datasets: Vec<DatasetFile>,
@@ -211,6 +222,7 @@ fn definition(
         script: file.script,
         pipeline,
         file_ending: file.file_ending,
+        client: file.client,
         datasets: file.datasets,
         companies: companies.company,
     })
@@ -234,6 +246,14 @@ fn within(limit: Limit, mut pipeline: Pipeline) -> std::result::Result<Pipeline,
         .is_some_and(|rest| rest.every == 0 || rest.wait.to < rest.wait.from)
     {
         return Err("the rests have no sense");
+    }
+    let session = pipeline.cost(Each::Session).requests;
+    if pipeline.session.is_some() != (session > 0) {
+        return Err("a session needs its step, and the step needs a session");
+    }
+    let shortest_unit = session.saturating_add(pipeline.together(u32::MAX));
+    if pipeline.session.is_some() && pipeline.rest.is_some_and(|rest| shortest_unit > rest.every) {
+        return Err("a session with one report must fit between two rests");
     }
     if pipeline
         .steps
@@ -269,23 +289,24 @@ mod tests {
             let source = find(id);
             assert!(regions.iter().any(|region| region.id == source.region));
             assert!(source.pipeline.wait.from >= source.pipeline.shortest_wait);
-            if source.script != ScriptState::Elsewhere {
-                assert!(source.file_ending.is_some());
+            assert_eq!(source.script, ScriptState::Working);
+            assert!(source.client.is_some() || id == "practice");
+            if source.file_ending.is_some() {
                 assert!(source.pipeline.requests().all(|step| step.requests == 1));
             }
         }
     }
 
     #[test]
-    fn all_of_mexico_needs_1394_requests_and_about_22_hours() {
+    fn all_of_mexico_needs_1410_requests_and_about_22_hours() {
         let pipeline = find("cnbv").pipeline;
         let work = Work {
             groups: 110,
             reports: 428,
         };
-        let estimate = pipeline.estimate(work, pipeline.wait, 0);
-        assert_eq!(estimate.requests, 1394);
-        assert!((21.0..23.0).contains(&(estimate.usual / 3600.0)));
+        let estimate = pipeline.estimate(&work.even(), pipeline.wait, 0);
+        assert_eq!(estimate.requests, 1410);
+        assert!((22.0..23.0).contains(&(estimate.usual / 3600.0)));
     }
 
     #[test]

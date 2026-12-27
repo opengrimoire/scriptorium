@@ -585,6 +585,7 @@ fn describe(
             format!("{} {}", texts.saved, size(*bytes)),
             Some(path.clone()),
         ),
+        Event::Skipped { kind } => (texts.skipped.to_owned(), Some(kind.clone())),
         Event::ReviewAsked => (texts.review_asked.to_owned(), None),
         Event::Accepted => (texts.accepted.to_owned(), None),
         Event::Stopped { reason, detail } => {

@@ -1243,7 +1243,8 @@ mod tests {
                 .into_iter()
                 .map(move |step| (id, step.kind))
         });
-        steps.collect()
+        // To open the source shows nothing about a report, so its text is enough.
+        steps.filter(|(_, kind)| *kind != StepKind::Open).collect()
     }
 
     #[test]
@@ -1252,6 +1253,7 @@ mod tests {
             assert!(scene_of(source, kind).is_some(), "{source} {kind:?}");
         }
         assert!(scene_of("practice", StepKind::Search).is_none());
+        assert!(scene_of("cnbv", StepKind::Open).is_none());
         assert_eq!(READ.len(), EXAMPLES.len());
     }
 

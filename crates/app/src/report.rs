@@ -195,10 +195,10 @@ impl ReportView {
 
     /// Asks for the page of the report and of the section that the person wants.
     fn load(&mut self, cx: &mut Context<Self>) {
-        let has_numbers = self
+        let is_here = self
             .report(&self.key, cx)
-            .is_some_and(|(_, report)| report.state >= ReportState::Read);
-        if !has_numbers {
+            .is_some_and(|(_, report)| report.state != ReportState::Available);
+        if !is_here {
             return self.show(Page::new(self.key.clone(), Loaded::Nothing), cx);
         }
         if self.page.is_waiting() {
@@ -319,6 +319,9 @@ async fn read_page(
                 report: key.clone(),
             };
             match store.update(cx, |store, _| store.ask(ask)).await {
+                Ok(Reply::Sections(sections)) if sections.sections.is_empty() => {
+                    return Page::new(key, Loaded::Nothing);
+                }
                 Ok(Reply::Sections(sections)) => Rc::new(sections.sections),
                 answer => return Page::new(key, Loaded::Failed(failed(answer))),
             }
@@ -578,6 +581,8 @@ impl ReportView {
                 Some(Statement::Income) => texts.income.into(),
                 Some(Statement::Balance) => texts.balance.into(),
                 Some(Statement::CashFlow) => texts.cash_flow.into(),
+                // The facts that are in no section of the form.
+                None if section.title.is_empty() => texts.no_section.into(),
                 None => section.title.clone().into(),
             };
             let chosen = self
@@ -585,7 +590,11 @@ impl ReportView {
                 .chosen
                 .as_ref()
                 .is_some_and(|chosen| chosen.role == section.role);
-            let title = SharedString::from(section.title.clone());
+            let title = if section.title.is_empty() {
+                name.clone()
+            } else {
+                SharedString::from(section.title.clone())
+            };
             div()
                 .id(("section", index))
                 .role(Role::Tab)

@@ -142,7 +142,7 @@ fn a_run_lives_longer_than_its_connection() {
     let run = app.wait_for_end();
     assert_eq!(
         (run.state, run.saved, run.requests),
-        (RunState::Finished, 2, 5)
+        (RunState::Finished, 2, 6)
     );
     match app.ask(Ask::Original {
         report: ReportKey {

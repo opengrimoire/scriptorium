@@ -10,6 +10,15 @@ group = { en = "company and year", es = "empresa y año" }
 group_by = "company_year"
 wait = { from = 1, to = 3 }
 rest = { every = 20, wait = { from = 8, to = 12 } }
+session = 60
+
+[[pipeline.steps]]
+kind = "open"
+each = "session"
+requests = 1
+wait_times = 1
+name = { en = "Open", es = "Abrir" }
+detail = { en = "Opens the first page. After a long pause, it does it again and repeats the search.", es = "Abre la primera página. Después de una pausa larga, lo hace otra vez y repite la búsqueda." }
 
 [[pipeline.steps]]
 kind = "search"

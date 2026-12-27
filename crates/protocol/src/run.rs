@@ -3,7 +3,7 @@
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::{Quarter, SourceId, Wait, Work};
+use crate::{Estimate, Pipeline, Quarter, SourceId, Wait, Work};
 
 /// Number of an execution. It never changes and is never used again.
 pub type RunId = i64;
@@ -56,6 +56,9 @@ pub struct Plan {
     pub order: Order,
     /// Amount of work.
     pub work: Work,
+    /// Reports of each group, in the order of the run. A plan of an older version does not say it.
+    #[serde(default)]
+    pub groups: Vec<u32>,
     /// Requests since the last rest, before this run.
     pub since_rest: u32,
     /// Reports that are here already, which the run does not ask for again.
@@ -64,6 +67,21 @@ pub struct Plan {
     pub fingerprint: String,
     /// Why the run cannot start, if it cannot.
     pub blocked: Option<Blocked>,
+}
+
+impl Plan {
+    /// Estimates the plan.
+    #[must_use]
+    pub fn estimate(&self, pipeline: &Pipeline) -> Estimate {
+        let even;
+        let groups = if self.groups.is_empty() {
+            even = self.work.even();
+            &even
+        } else {
+            &self.groups
+        };
+        pipeline.estimate(groups, self.order.wait, self.since_rest)
+    }
 }
 
 /// Why a run cannot start.
@@ -208,6 +226,11 @@ pub enum Event {
         bytes: u64,
         /// SHA-256 of the file.
         checksum: String,
+    },
+    /// The source has another document in this place, so there is nothing to save.
+    Skipped {
+        /// What the source calls the document.
+        kind: String,
     },
     /// The run waits for a person.
     ReviewAsked,

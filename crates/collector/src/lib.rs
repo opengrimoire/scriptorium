@@ -4,22 +4,31 @@
 //! records, so a run lives longer than the connection that started it.
 
 pub mod catalog;
+pub mod cnbv;
 pub mod config;
 pub mod definitions;
 pub mod edgar;
 pub mod engine;
+#[cfg(test)]
+mod fake;
 pub mod files;
 pub mod folders;
 pub mod grimoire;
+pub mod html;
+pub mod http;
 pub mod import;
 pub mod numbers;
 pub mod plan;
 pub mod practice;
 pub mod records;
 pub mod recovery;
+pub mod report;
 mod rows;
+pub mod sec;
 pub mod serve;
+pub mod taxonomy;
 pub mod work;
+pub mod xbrl;
 
 use std::path::PathBuf;
 
