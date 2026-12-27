@@ -1,4 +1,4 @@
-The icons come from [Lucide](https://lucide.dev) 0.577.0, with a thinner line.
+The icons come from [Lucide](https://lucide.dev) 0.577.0, with a thinner line. The drawings `cursor-*.svg` are not from Lucide: they come from Ganbaru, by the same author as Scriptorium.
 
 ISC License. Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
 

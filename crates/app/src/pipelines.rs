@@ -14,6 +14,7 @@ use scriptorium_protocol::{
 
 use crate::assets::Icon;
 use crate::language::{REQUESTS, group, language, texts};
+use crate::scenes::{SceneTooltip, scene_of};
 use crate::scroll::{Area, Scroll};
 use crate::store::Store;
 use crate::theme::{Theme, theme, u};
@@ -133,7 +134,7 @@ impl Render for PipelinesView {
         };
         let view = view
             .child(Self::sources(&catalog, source, cx))
-            .child(diagram(&source.pipeline, cx).mt(u(28.0)))
+            .child(diagram(source, cx).mt(u(28.0)))
             .child(
                 div()
                     .mt(u(36.0))
@@ -163,7 +164,8 @@ fn picture(kind: StepKind) -> Icon {
 }
 
 /// The steps with their waits, the two ways back, and the way out.
-fn diagram(pipeline: &Pipeline, cx: &App) -> Div {
+fn diagram(source: &Source, cx: &App) -> Div {
+    let pipeline = &source.pipeline;
     let colors = theme(cx);
     let texts = texts(cx);
     let language = language(cx);
@@ -190,7 +192,7 @@ fn diagram(pipeline: &Pipeline, cx: &App) -> Div {
                     .text_color(colors.text_2)
                     .children(wait),
             )
-            .child(step_box(index, step, cx))
+            .child(step_box(&source.id, index, step, cx))
     });
     let way_back = |loop_: Option<Loop>, label: String| {
         loop_.map(|loop_| {
@@ -258,7 +260,7 @@ fn diagram(pipeline: &Pipeline, cx: &App) -> Div {
 }
 
 /// A step. The ones that ask the source have an edge.
-fn step_box(index: usize, step: &Step, cx: &App) -> impl IntoElement + use<> {
+fn step_box(source: &str, index: usize, step: &Step, cx: &App) -> impl IntoElement + use<> {
     let colors = theme(cx);
     let texts = texts(cx);
     let language = language(cx);
@@ -273,6 +275,7 @@ fn step_box(index: usize, step: &Step, cx: &App) -> impl IntoElement + use<> {
         name
     };
     let shown = title.clone();
+    let scene = scene_of(source, step.kind);
     div()
         .id(("step", index))
         .role(Role::Group)
@@ -299,7 +302,15 @@ fn step_box(index: usize, step: &Step, cx: &App) -> impl IntoElement + use<> {
         .body()
         .child(icon(picture(step.kind)).text_color(colors.text_2))
         .child(title)
-        .tooltip(move |_, cx| tooltip_with_title(shown.clone(), detail.clone(), cx))
+        .tooltip(move |_, cx| {
+            let (title, detail) = (shown.clone(), detail.clone());
+            match scene {
+                Some(scene) => cx
+                    .new(|_| SceneTooltip::new(title.into(), detail.into(), scene))
+                    .into(),
+                None => tooltip_with_title(title, detail, cx),
+            }
+        })
         .tooltip_show_delay(TOOLTIP_DELAY)
 }
 

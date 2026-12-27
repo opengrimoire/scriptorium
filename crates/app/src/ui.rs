@@ -418,11 +418,23 @@ impl Render for Tooltip {
 /// would have the height of text that does not wrap.
 pub fn tooltip_box(lines: impl IntoIterator<Item = (SharedString, bool)>, cx: &App) -> Div {
     let colors = theme(cx);
-    div()
-        .m(u(4.0))
+    tooltip_card(cx)
         .px(u(10.0))
         .py(u(6.0))
         .max_w(u(320.0))
+        .children(lines.into_iter().map(|(line, strong)| {
+            div()
+                .text_color(if strong { colors.text } else { colors.text_2 })
+                .when(strong, |line| line.font_weight(FontWeight::SEMIBOLD))
+                .child(line)
+        }))
+}
+
+/// The box of a tooltip, without its content.
+pub fn tooltip_card(cx: &App) -> Div {
+    let colors = theme(cx);
+    div()
+        .m(u(4.0))
         .rounded(u(6.0))
         .border_1()
         .border_color(colors.rule)
@@ -431,12 +443,6 @@ pub fn tooltip_box(lines: impl IntoIterator<Item = (SharedString, bool)>, cx: &A
         // A tooltip is outside of the view that sets the font.
         .font_family(font(cx))
         .note()
-        .children(lines.into_iter().map(|(line, strong)| {
-            div()
-                .text_color(if strong { colors.text } else { colors.text_2 })
-                .when(strong, |line| line.font_weight(FontWeight::SEMIBOLD))
-                .child(line)
-        }))
 }
 
 /// A tooltip with one text.

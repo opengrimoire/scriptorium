@@ -392,6 +392,12 @@ texts! {
     broken: "Broken", "Roto";
     retired: "Retired", "Retirado";
     this_computer_step: "On our computer", "En nuestra computadora";
+    // The drawings of the steps.
+    number: "Number", "Número";
+    unit: "Unit", "Unidad";
+    period: "Period", "Periodo";
+    place: "Place", "Lugar";
+    ours: "Ours", "Nuestro";
     // Dashboard.
     coverage: "Quarters", "Trimestres";
     next_reports: "Next reports", "Próximos reportes";
