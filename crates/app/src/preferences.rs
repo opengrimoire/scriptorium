@@ -1,9 +1,12 @@
 //! The settings: how the app looks, and its language.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
-    ParentElement, Render, Role, ScrollHandle, SharedString, Stateful, Styled, Subscription,
-    Window, div, prelude::*, px,
+    App, Bounds, Context, Entity, EventEmitter, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
+    ParentElement, Pixels, Render, Role, ScrollHandle, SharedString, Stateful, Styled,
+    Subscription, Window, div, prelude::*, px,
 };
 
 use crate::assets::Icon;
@@ -17,7 +20,8 @@ use crate::theme::{
     self, Appearance, Percent, ROOT, TEXT_SIZES, TYPEFACES, Typeface, ZOOMS, apply_font, theme, u,
 };
 use crate::ui::{
-    Button, Look, SMALL_CONTROL, TOOLTIP_DELAY, TextStyles, icon, modal, popup, tooltip,
+    Button, Look, POPUP_SPACE, SMALL_CONTROL, Side, TOOLTIP_DELAY, TextStyles, icon, modal, popup,
+    tooltip,
 };
 
 /// Width of the settings.
@@ -34,6 +38,10 @@ const CONTROL_WIDTH: f32 = 176.0;
 const LANGUAGES_WIDTH: f32 = 304.0;
 /// Largest height of a menu. It cuts a line, which shows that there are more.
 const MENU_HEIGHT: f32 = 306.0;
+/// Smallest space between a menu and the edge of the settings.
+const MENU_MARGIN: f32 = 8.0;
+/// Height of the edges of a menu, above and below its lines.
+const MENU_EDGES: f32 = 14.0;
 /// Name of the main key of the shortcuts.
 pub const MAIN_KEY: &str = if cfg!(target_os = "macos") {
     "Cmd"
@@ -104,6 +112,8 @@ pub struct Preferences {
     rows: [FocusHandle; FIELDS.len()],
     /// The control that opened the menu gets the focus back.
     controls: [FocusHandle; FIELDS.len()],
+    /// Where each control was in the last picture, to know the space around it.
+    places: [Rc<Cell<Bounds<Pixels>>>; FIELDS.len()],
     menu_focus: FocusHandle,
     menu: Option<Menu>,
     lines: ScrollHandle,
@@ -155,6 +165,7 @@ impl Preferences {
             content: ScrollHandle::new(),
             rows,
             controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            places: std::array::from_fn(|_| Rc::default()),
             menu_focus: cx.focus_handle(),
             menu: None,
             lines: ScrollHandle::new(),
@@ -602,8 +613,10 @@ impl Preferences {
             .map(|menu| menu.active);
         let menu = active.map(|active| {
             let this = cx.entity();
+            let (side, height) = self.menu_place(field, choices.len(), window);
             popup(
-                self.lines(field, &choices, chosen, active, window, cx),
+                self.lines(field, &choices, chosen, active, height, cx),
+                side,
                 move |window, cx| {
                     this.update(cx, |this, cx| this.close_menu(window, cx));
                 },
@@ -611,8 +624,14 @@ impl Preferences {
                 cx,
             )
         });
+        let place = self.places[field as usize].clone();
         div()
             .relative()
+            .on_children_prepainted(move |children, _, _| {
+                if let Some(control) = children.first() {
+                    place.set(*control);
+                }
+            })
             .child(
                 div()
                     .id(("control", field as usize))
@@ -649,13 +668,27 @@ impl Preferences {
             .children(menu)
     }
 
+    /// The side of a menu, and its largest height. It stays inside the settings.
+    fn menu_place(&self, field: Field, lines: usize, window: &Window) -> (Side, Pixels) {
+        let scale = f32::from(window.rem_size()) / ROOT;
+        let (control, content) = (self.places[field as usize].get(), self.content.bounds());
+        let space = POPUP_SPACE + MENU_MARGIN;
+        let wanted = (lines as f32 * SMALL_CONTROL + MENU_EDGES).min(MENU_HEIGHT) * scale;
+        let (side, height) = menu_side(
+            wanted,
+            f32::from(content.bottom() - control.bottom()) - space,
+            f32::from(control.top() - content.top()) - space,
+        );
+        (side, px(height))
+    }
+
     fn lines(
         &self,
         field: Field,
         choices: &[Choice],
         chosen: usize,
         active: usize,
-        window: &Window,
+        height: Pixels,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
         let width = if field == Field::Language {
@@ -663,7 +696,6 @@ impl Preferences {
         } else {
             CONTROL_WIDTH
         };
-        let height = px(MENU_HEIGHT / ROOT * f32::from(window.rem_size()));
         div()
             .id("menu")
             .role(Role::ListBox)
@@ -677,7 +709,7 @@ impl Preferences {
                 this.close_menu(window, cx);
             }))
             .w(u(width))
-            .max_h(height.min(inside(window).size.height * HEIGHT))
+            .max_h(height)
             .overflow_y_scroll()
             .track_scroll(&self.lines)
             .note()
@@ -695,6 +727,15 @@ impl Preferences {
                         this.choose(field, index, window, cx);
                     }))
             }))
+    }
+}
+
+/// The side of a menu and its height: below when it fits there, or else the side with more space.
+fn menu_side(wanted: f32, below: f32, above: f32) -> (Side, f32) {
+    if below >= wanted || below >= above {
+        (Side::Below, wanted.min(below.max(0.0)))
+    } else {
+        (Side::Above, wanted.min(above))
     }
 }
 
@@ -748,4 +789,17 @@ fn line(
                     .child(choice.own_name),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_menu_takes_the_side_with_space() {
+        assert_eq!(menu_side(100.0, 200.0, 400.0), (Side::Below, 100.0));
+        assert_eq!(menu_side(300.0, 100.0, 400.0), (Side::Above, 300.0));
+        assert_eq!(menu_side(300.0, 100.0, 200.0), (Side::Above, 200.0));
+        assert_eq!(menu_side(300.0, 200.0, 100.0), (Side::Below, 200.0));
+    }
 }

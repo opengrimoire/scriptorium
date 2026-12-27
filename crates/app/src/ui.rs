@@ -580,21 +580,39 @@ pub fn modal(
     .into_any_element()
 }
 
+/// Where a popup opens, next to its control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Below,
+    Above,
+}
+
+/// Space between a popup and its control.
+pub const POPUP_SPACE: f32 = 6.0;
+
 /// A menu at the bottom right of a control, above everything else.
 ///
 /// A press outside of it only closes it. If the press also reached the control, it would open the
 /// menu again.
 pub fn popup(
     menu: Stateful<Div>,
+    side: Side,
     close: impl Fn(&mut Window, &mut App) + 'static,
     window: &Window,
     cx: &App,
 ) -> Div {
     let colors = theme(cx);
     let size = window.viewport_size();
+    let (corner, space) = match side {
+        Side::Below => (Anchor::TopRight, POPUP_SPACE),
+        Side::Above => (Anchor::BottomRight, -POPUP_SPACE),
+    };
     div()
         .absolute()
-        .top_full()
+        .map(|place| match side {
+            Side::Below => place.top_full(),
+            Side::Above => place.bottom_full(),
+        })
         .right_0()
         .child(
             deferred(
@@ -614,8 +632,8 @@ pub fn popup(
         .child(
             deferred(
                 anchored()
-                    .anchor(Anchor::TopRight)
-                    .offset(point(px(0.0), px(4.0)))
+                    .anchor(corner)
+                    .offset(point(px(0.0), px(space)))
                     .snap_to_window_with_margin(px(16.0))
                     .child(
                         menu.occlude()

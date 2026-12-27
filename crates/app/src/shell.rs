@@ -22,7 +22,7 @@ use crate::settings::Place;
 use crate::store::{Link, Store, StoreEvent};
 use crate::theme::{Appearance, Percent, ROOT, ZOOMS, apply, font, set_text_size, theme, u};
 use crate::ui::{
-    Button, Look, SMALL_CONTROL, TOOLTIP_DELAY, TextStyles, focus_next_inside,
+    Button, Look, SMALL_CONTROL, Side, TOOLTIP_DELAY, TextStyles, focus_next_inside,
     focus_previous_inside, help, icon, in_the_middle, popup, tooltip,
 };
 
@@ -619,6 +619,7 @@ impl Shell {
             let this = cx.entity();
             popup(
                 self.places_panel(&place, state, lost, cx),
+                Side::Below,
                 move |window, cx| {
                     this.update(cx, |this, cx| this.close_places(window, cx));
                 },
@@ -862,8 +863,11 @@ fn tab(
         .when(space > Space::Icons, |tab| {
             tab.child(div().flex_1().min_w_0().truncate().child(name))
         })
-        .tooltip(move |_, cx| tooltip(hint.clone(), cx))
-        .tooltip_show_delay(TOOLTIP_DELAY)
+        // The view that a click just opened does not need its name again.
+        .when(!selected || space < Space::Full, |tab| {
+            tab.tooltip(move |_, cx| tooltip(hint.clone(), cx))
+                .tooltip_show_delay(TOOLTIP_DELAY)
+        })
 }
 
 /// A line of the data panel, with the state of the connection under the name.
