@@ -356,6 +356,17 @@ fn a_document_that_is_not_a_report_is_not_asked_again() {
     let left: Vec<_> = records.listings(SOURCE).unwrap();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].report, "20");
+    // The same order again, as when a run continues, has nothing to get for that quarter.
+    let again = prepare(
+        &folders,
+        &Settings::default(),
+        &records,
+        done.run.plan.order,
+        Timestamp::now(),
+    )
+    .unwrap();
+    assert_eq!(again.plan.order.targets.len(), 1);
+    assert_eq!((again.plan.work.reports, again.plan.already_here), (0, 1));
 }
 
 #[test]

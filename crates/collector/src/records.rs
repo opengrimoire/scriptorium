@@ -2,6 +2,7 @@
 //!
 //! A write returns only when it is on the disk, so a power cut cannot hide a request that went out.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -693,6 +694,24 @@ impl Records {
     /// Fails if the records cannot be written.
     pub fn complete(&mut self, run: RunId, source: &str, original: &Original) -> Result<()> {
         self.change(|transaction| insert_original(transaction, run, source, original))
+    }
+
+    /// Returns the quarters that have a listed document that is not a report.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the records cannot be read.
+    pub fn targets_of_others(&self, source: &str) -> Result<HashSet<Target>> {
+        let mut statement = self.connection.prepare(
+            "SELECT company, quarter FROM listings JOIN others USING (source, report) WHERE source = ?1",
+        )?;
+        let rows = statement.query_map([source], |row| {
+            Ok(Target {
+                company: row.get(0)?,
+                quarter: row.get::<_, Text<Quarter>>(1)?.0,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Records that a document of a list is not a report. The lists do not show it again.

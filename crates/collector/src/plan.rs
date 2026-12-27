@@ -100,6 +100,11 @@ pub fn prepare(
     order.targets.sort();
     order.targets.dedup();
     let listings = first_listings(records, definition.id)?;
+    // A stopped run can name a quarter that had only another document. There is nothing to get for it.
+    let empty = records.targets_of_others(definition.id)?;
+    order
+        .targets
+        .retain(|target| listings.contains_key(target) || !empty.contains(target));
     let mut here: HashSet<String> = records
         .originals(definition.id)?
         .into_iter()
