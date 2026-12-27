@@ -24,6 +24,7 @@ pub mod records;
 pub mod recovery;
 mod rows;
 pub mod serve;
+pub mod taxonomy;
 pub mod work;
 pub mod xbrl;
 

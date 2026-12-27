@@ -196,6 +196,28 @@ impl Exact {
     }
 }
 
+impl std::str::FromStr for Exact {
+    type Err = Error;
+
+    /// Reads a number such as `-12.50`. It has no exponent.
+    fn from_str(text: &str) -> Result<Self> {
+        let wrong = || Error::form("a number")(format!("{text:?} is not one"));
+        let (sign, number) = match text.strip_prefix('-') {
+            Some(rest) => ("-", rest),
+            None => ("", text.strip_prefix('+').unwrap_or(text)),
+        };
+        let (whole, part) = number.split_once('.').unwrap_or((number, ""));
+        let digits = format!("{whole}{part}");
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(wrong());
+        }
+        Ok(Self::new(
+            format!("{sign}{digits}").parse().map_err(|_| wrong())?,
+            u32::try_from(part.len()).map_err(|_| wrong())?,
+        ))
+    }
+}
+
 impl std::fmt::Display for Exact {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let scale = self.scale as usize;
@@ -225,6 +247,17 @@ mod tests {
             (0, 8, "0"),
         ] {
             assert_eq!(Exact::new(digits, scale).to_string(), text);
+        }
+        for (text, same) in [
+            ("-7.140", "-7.14"),
+            ("+3", "3"),
+            (".5", "0.5"),
+            ("0.00", "0"),
+        ] {
+            assert_eq!(text.parse::<Exact>().unwrap().to_string(), same);
+        }
+        for text in ["", "-", ".", "1e3", "--1", "1.2.3", "9".repeat(60).as_str()] {
+            assert!(text.parse::<Exact>().is_err(), "{text}");
         }
         assert_eq!(Exact::new(714, 2).negated().to_string(), "-7.14");
         assert_eq!(Exact::new(0, 0).negated().to_string(), "0");

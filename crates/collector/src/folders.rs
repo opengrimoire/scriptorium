@@ -86,6 +86,12 @@ impl Folders {
         self.data.join("unexpected")
     }
 
+    /// Files of taxonomies, which give the numbers of a report their names.
+    #[must_use]
+    pub fn taxonomies(&self) -> PathBuf {
+        self.data.join("taxonomies")
+    }
+
     /// The lock of a source. The process that holds it is the only one that can ask the source.
     #[must_use]
     pub fn lock(&self, source: &str) -> PathBuf {

@@ -10,7 +10,17 @@ use crate::Result;
 use crate::rows::{Exact, NamedRow, read};
 
 /// Endings of tags that only describe how a section is built. They are not lines of the document.
-const STRUCTURE: [&str; 5] = ["Table", "Axis", "Domain", "Member", "LineItems"];
+const STRUCTURE: [&str; 9] = [
+    "Table",
+    "Axis",
+    "Domain",
+    "Member",
+    "LineItems",
+    "Tabla",
+    "Eje",
+    "Miembro",
+    "PartidasDeLineas",
+];
 /// The taxonomy adds this to the label of a heading that the document does not name.
 const ABSTRACT_LABEL: &str = "[Abstract]";
 /// A column has at least one of this many of the numbers of the fullest column.
@@ -28,13 +38,17 @@ const UNIT_WORDS: [&str; 9] = [
     "millions",
 ];
 /// Kinds of element that a taxonomy writes at the end of its own labels, for example "Service [Member]".
-const KINDS: [&str; 6] = [
+const KINDS: [&str; 10] = [
     "Abstract",
     "Axis",
     "Domain",
     "Line Items",
     "Member",
     "Table",
+    "eje",
+    "miembro",
+    "sinopsis",
+    "tabla",
 ];
 
 const FACT: [&str; 10] = [
@@ -65,38 +79,38 @@ const LINE: [&str; 11] = [
 
 /// A value of a report, with its period and its part of the company.
 #[derive(Clone, Debug)]
-struct Fact {
-    namespace: String,
-    tag: String,
-    dimensions: String,
-    unit: Option<String>,
-    period: Period,
-    content: Content,
+pub(crate) struct Fact {
+    pub namespace: String,
+    pub tag: String,
+    pub dimensions: String,
+    pub unit: Option<String>,
+    pub period: Period,
+    pub content: Content,
     /// Decimals that the company says are exact. More is better.
-    decimals: Option<i32>,
-    statement: Option<Statement>,
+    pub decimals: Option<i32>,
+    pub statement: Option<Statement>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Content {
+pub(crate) enum Content {
     Number(Exact),
     Words(String),
 }
 
 /// A line of a section.
 #[derive(Clone, Debug)]
-struct Line {
-    role: String,
-    title: String,
-    statement: Option<Statement>,
-    position: i32,
-    depth: i32,
-    namespace: String,
-    tag: String,
-    label: String,
-    heading: bool,
-    negated: bool,
-    total: bool,
+pub(crate) struct Line {
+    pub role: String,
+    pub title: String,
+    pub statement: Option<Statement>,
+    pub position: i32,
+    pub depth: i32,
+    pub namespace: String,
+    pub tag: String,
+    pub label: String,
+    pub heading: bool,
+    pub negated: bool,
+    pub total: bool,
 }
 
 /// Reads the numbers of a report. The main statements go first, and a section without values is left out.
@@ -163,7 +177,8 @@ fn statement(row: &NamedRow<'_>) -> Result<Option<Statement>> {
     })
 }
 
-fn build(facts: &[Fact], lines: Vec<Line>) -> Vec<(Section, Table)> {
+/// Builds the sections of a report from its facts and its lines. A section without values is left out.
+pub(crate) fn build(facts: &[Fact], lines: Vec<Line>) -> Vec<(Section, Table)> {
     let mut by_tag: HashMap<(&str, &str), Vec<&Fact>> = HashMap::new();
     for fact in facts {
         by_tag
@@ -503,7 +518,7 @@ fn clean(label: &str) -> String {
     text.trim_end().to_owned()
 }
 
-fn without_kind(label: &str) -> &str {
+pub(crate) fn without_kind(label: &str) -> &str {
     let label = label.trim_end();
     label
         .strip_suffix(']')

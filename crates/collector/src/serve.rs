@@ -21,7 +21,7 @@ use crate::grimoire::{Grimoire, Stored};
 use crate::plan::{full_path, prepare};
 use crate::records::Records;
 use crate::work::failure;
-use crate::{Error, Result, catalog, numbers, practice, recovery};
+use crate::{Error, Result, catalog, cnbv, numbers, practice, recovery};
 
 /// Longest time between two looks at the records.
 const LOOK: Duration = Duration::from_millis(500);
@@ -223,6 +223,10 @@ impl Server {
                 grimoire.stored(&report.company, &report.report)?;
                 let (facts, lines) = grimoire.rows(&report.report)?;
                 numbers::read_report(&facts, &lines)?
+            } else if report.source == cnbv::SOURCE {
+                let path = self.stored(&report)?.path;
+                let content = fs::read(&path).map_err(Error::at(&path))?;
+                cnbv::report::read(&self.folders, &content)?
             } else {
                 Vec::new()
             };

@@ -306,6 +306,7 @@ texts! {
     balance: "Balance sheet", "Balance";
     cash_flow: "Cash flow", "Flujo de efectivo";
     other_sections: "More", "Más";
+    no_section: "Without a section", "Sin sección";
     no_numbers: "No extracted numbers yet", "Aún no hay números extraídos";
     earlier: "Earlier quarter", "Trimestre anterior";
     later: "Later quarter", "Trimestre siguiente";

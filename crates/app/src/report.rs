@@ -578,6 +578,8 @@ impl ReportView {
                 Some(Statement::Income) => texts.income.into(),
                 Some(Statement::Balance) => texts.balance.into(),
                 Some(Statement::CashFlow) => texts.cash_flow.into(),
+                // The facts that are in no section of the form.
+                None if section.title.is_empty() => texts.no_section.into(),
                 None => section.title.clone().into(),
             };
             let chosen = self
@@ -585,7 +587,11 @@ impl ReportView {
                 .chosen
                 .as_ref()
                 .is_some_and(|chosen| chosen.role == section.role);
-            let title = SharedString::from(section.title.clone());
+            let title = if section.title.is_empty() {
+                name.clone()
+            } else {
+                SharedString::from(section.title.clone())
+            };
             div()
                 .id(("section", index))
                 .role(Role::Tab)

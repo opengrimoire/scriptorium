@@ -3,6 +3,9 @@
 //! The page has no interface for programs, so the script sends the same forms as the page. Each answer must be what
 //! the next step needs. Anything else stops the run before another request.
 
+pub mod names;
+pub mod report;
+
 use std::collections::HashMap;
 
 use jiff::Span;

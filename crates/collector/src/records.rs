@@ -519,6 +519,15 @@ impl Records {
         })
     }
 
+    /// Writes that a source got a request, or that its answer came, outside of a run.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the records cannot be written. Then the request must not go out.
+    pub fn note_pace(&mut self, source: &str, now: Timestamp, since_rest: u32) -> Result<()> {
+        self.change(|transaction| set_pace(transaction, source, now, since_rest))
+    }
+
     /// Writes the answer of a source. The next wait counts from it.
     ///
     /// # Errors
