@@ -54,18 +54,13 @@ pub trait Script {
     /// Sends one request to that address, and checks its answer.
     fn ask(&mut self, call: &Call<'_>, address: &str) -> Reaction;
 
-    /// Looks inside a file that is already saved, and returns what it is if it is a known document that is not a
-    /// report. Then the run goes on. A problem stops the run. The file always stays.
+    /// Looks inside a file that is already saved. The file always stays.
     ///
     /// # Errors
     ///
-    /// Fails if the file is not the report that the run wanted.
-    fn check(
-        &mut self,
-        _job: &Job,
-        _content: &[u8],
-    ) -> std::result::Result<Option<String>, Problem> {
-        Ok(None)
+    /// Fails if the file cannot be read.
+    fn check(&mut self, _job: &Job, _content: &[u8]) -> std::result::Result<Inside, Problem> {
+        Ok(Inside::Report)
     }
 
     /// Gives the reports that the last answer listed. The records keep those that they do not know.
@@ -90,6 +85,18 @@ pub struct Reaction {
     pub problem: Option<Problem>,
     /// What the source calls the document, if it is not a report that the script gets. The run goes on without it.
     pub other: Option<String>,
+}
+
+/// What a saved file is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Inside {
+    /// The report that the run wanted.
+    Report,
+    /// A known document that is not a report. The run goes on.
+    Other(String),
+    /// Something else that could be read. A person must see it, so the run stops. If the run continues later, it does
+    /// not count as the report of the quarter.
+    Unknown(String),
 }
 
 /// Why a run must stop.
@@ -333,8 +340,16 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
                     return Err(Error::form("the pipeline")("it saves before it has a file").into());
                 };
                 self.save(job, address, &content)?;
-                if let Some(kind) = self.script.check(job, &content).map_err(Halt::Stop)? {
-                    return self.skip(job, kind);
+                match self.script.check(job, &content).map_err(Halt::Stop)? {
+                    Inside::Report => {}
+                    Inside::Other(kind) => return Err(self.leave_out(job, kind)?),
+                    Inside::Unknown(detail) => {
+                        self.leave_out(job, detail.clone())?;
+                        return Err(Halt::Stop(Problem {
+                            reason: StopReason::Unexpected,
+                            detail,
+                        }));
+                    }
                 }
             }
         }
@@ -391,7 +406,7 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
             return Err(Halt::Stop(self.keep(problem, &address, &reaction)));
         }
         if let (Some(kind), Some(job)) = (reaction.other.take(), call.job) {
-            return self.skip(job, kind);
+            return Err(self.leave_out(job, kind)?);
         }
         let listed = self.script.listed();
         if !listed.is_empty() {
@@ -400,13 +415,13 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
         Ok(Some((address, reaction.content)))
     }
 
-    /// Records that a document is not a report, and ends its steps.
-    fn skip<T>(&mut self, job: &Job, kind: String) -> Step<T> {
+    /// Records that a document is not the report of its quarter. Returns the end of its steps.
+    fn leave_out(&mut self, job: &Job, kind: String) -> Step<Halt> {
         let source = self.prepared.definition.id;
         self.records
             .add_other(self.run, source, job, kind, self.world.now())?;
         self.power()?;
-        Err(Halt::Skip)
+        Ok(Halt::Skip)
     }
 
     /// Saves an answer that the script does not accept, so that a person can see it without another request.

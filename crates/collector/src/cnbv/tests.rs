@@ -37,6 +37,7 @@ enum Fault {
     OtherKind,
     Release,
     ReleaseInXbrl,
+    UnknownDocument,
     NotAZip,
     OtherQuarter,
     TwoFiles,
@@ -127,6 +128,9 @@ fn zip(files: &[(&str, &str)]) -> Vec<u8> {
 fn file(report: &str, fault: Fault) -> Vec<u8> {
     let content = match (report, fault) {
         ("10", Fault::OtherQuarter) => instance("3", "2026-09-30"),
+        ("10", Fault::UnknownDocument) => {
+            instance("1", "2026-03-31").replace("NumeroDeTrimestre", "Ticker")
+        }
         ("10", Fault::ReleaseInXbrl) => instance("1", "2026-03-31")
             .replace(
                 "example.invalid/mx.xsd",
@@ -374,6 +378,50 @@ fn a_document_that_is_not_a_report_is_not_asked_again() {
     .unwrap();
     assert_eq!(again.plan.order.targets.len(), 1);
     assert_eq!((again.plan.work.reports, again.plan.already_here), (0, 1));
+}
+
+#[test]
+fn an_unknown_document_stops_the_run_and_is_not_the_report_of_its_quarter() {
+    for fault in [Fault::UnknownDocument, Fault::OtherQuarter] {
+        let done = run(fault);
+        assert_eq!(
+            done.run.state,
+            RunState::Stopped {
+                reason: StopReason::Unexpected
+            }
+        );
+        assert_eq!(done.saved.len(), 2, "the file stays");
+        let folders = Folders::new(done.folder.path(), done.folder.path(), false);
+        let mut records = Records::open(&folders.records()).unwrap();
+        let settings = Settings {
+            keep_free_megabytes: 0,
+            ..Settings::default()
+        };
+        let order = done.run.plan.order;
+        let again = prepare(
+            &folders,
+            &settings,
+            &records,
+            order.clone(),
+            Timestamp::now(),
+        )
+        .unwrap();
+        assert_eq!((again.plan.work.reports, again.plan.already_here), (0, 1));
+        // With another document of the same quarter, that one is next.
+        let next = Listing {
+            report: "11".to_owned(),
+            company: "WALMEX".to_owned(),
+            quarter: "2026-Q1".parse().unwrap(),
+            received: "2026-04-28T15:10".to_owned(),
+            title: "Report".to_owned(),
+            address: None,
+            rank: 2,
+        };
+        records.add_listings(SOURCE, &[next]).unwrap();
+        let again = prepare(&folders, &settings, &records, order, Timestamp::now()).unwrap();
+        assert_eq!((again.plan.work.reports, again.plan.already_here), (1, 1));
+        assert_eq!(again.groups[0].jobs[0].report, "11");
+    }
 }
 
 #[test]

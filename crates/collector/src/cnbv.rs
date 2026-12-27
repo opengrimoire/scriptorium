@@ -15,7 +15,7 @@ use scriptorium_protocol::{Quarter, StepKind, StopReason};
 
 use self::names::List;
 use crate::definitions::Definition;
-use crate::engine::{Call, Problem, Reaction, Script};
+use crate::engine::{Call, Inside, Problem, Reaction, Script};
 use crate::html::{decode, fields, tags, words};
 use crate::http::{Client, Fields, origin};
 use crate::plan::{Group, Job};
@@ -319,23 +319,26 @@ impl Script for CnbvScript {
         }
     }
 
-    fn check(&mut self, job: &Job, content: &[u8]) -> std::result::Result<Option<String>, Problem> {
-        let problem = |detail: String| Problem {
+    fn check(&mut self, job: &Job, content: &[u8]) -> std::result::Result<Inside, Problem> {
+        let report = Instance::from_zip(content).map_err(|error| Problem {
             reason: StopReason::Unexpected,
-            detail: format!("{detail}. The file stays"),
-        };
-        let report = Instance::from_zip(content).map_err(|error| problem(error.to_string()))?;
+            detail: format!("{error}. The file stays"),
+        })?;
         if let Some(kind) = self.names.other_document(&report.schema) {
-            return Ok(Some(kind.to_owned()));
+            return Ok(Inside::Other(kind.to_owned()));
         }
-        let found = quarter(&report).map_err(problem)?;
-        if found != job.target.quarter {
-            return Err(problem(format!(
-                "the report {} is of {found} and not of {}",
-                job.report, job.target.quarter
-            )));
-        }
-        Ok(None)
+        let wanted = job.target.quarter;
+        Ok(match quarter(&report) {
+            Ok(found) if found == wanted => Inside::Report,
+            Ok(found) => Inside::Unknown(format!(
+                "the report {} is of {found} and not of {wanted}. The file stays",
+                job.report
+            )),
+            Err(detail) => Inside::Unknown(format!(
+                "{detail}, and its taxonomy is {}. The file stays",
+                report.schema
+            )),
+        })
     }
 }
 
