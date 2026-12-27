@@ -123,7 +123,8 @@ impl Pen {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Header {
-    government: String,
+    /// The two lines of the name of the government.
+    government: [String; 2],
     government_links: [String; 2],
     office: String,
     office_links: [String; 2],
@@ -139,7 +140,6 @@ impl Header {
             pen.icon(Icon::Search, 366.0, PAGE + 4.5, 9.0, white),
         ];
         let texts = [
-            ((32.0, PAGE, 130.0, BANDS.0), 11.5, &self.government),
             (
                 (272.0, PAGE, 44.0, BANDS.0),
                 USUAL,
@@ -156,6 +156,19 @@ impl Header {
         ];
         parts.extend(texts.map(|(place, size, text)| {
             pen.print(place, size, text.clone())
+                .font_weight(FontWeight::BOLD)
+                .text_color(white)
+                .into_any_element()
+        }));
+        // The name of the government is in the other font.
+        let [first, second] = &self.government;
+        let lines = [
+            ((32.0, PAGE + 1.5, 130.0, 7.0), 6.5, first),
+            ((32.0, PAGE + 7.0, 130.0, 10.0), 10.0, second),
+        ];
+        parts.extend(lines.map(|(place, size, text)| {
+            pen.sans()
+                .print(place, size, text.clone())
                 .font_weight(FontWeight::BOLD)
                 .text_color(white)
                 .into_any_element()
@@ -415,7 +428,9 @@ pub(super) struct Form {
     shown: [String; 3],
     /// While the answer comes.
     loading: String,
-    footer: String,
+    /// The two lines at the end, and the link after them.
+    footer: [String; 2],
+    footer_link: String,
     pub found: Found,
 }
 
@@ -738,6 +753,20 @@ impl Form {
     /// What is under the form before the search.
     fn bottom(&self, page: &Palette, pen: Pen) -> Vec<AnyElement> {
         let y = Self::TABLE;
+        let line = |under: f32, text: &str| {
+            pen.print(
+                (CONTENT.0, y + under, CONTENT.1, 9.5),
+                TINY,
+                text.to_owned(),
+            )
+            .font_weight(FontWeight::BOLD)
+            .text_center()
+            .text_color(rgb(QUIET))
+        };
+        let link = div()
+            .text_color(page.link)
+            .underline()
+            .child(self.footer_link.clone());
         // The end of the page has the corners of the window.
         let height = Self::TO_FORM.0 + SEEN - y;
         vec![
@@ -747,15 +776,13 @@ impl Form {
                 .into_any_element(),
             pen.fill(COLUMN.0, y, COLUMN.1, 24.0, rgb(FOOTER)),
             pen.fill(COLUMN.0, y, COLUMN.1, 1.0, page.edge),
-            pen.print(
-                (CONTENT.0, y + 3.0, CONTENT.1, 19.0),
-                TINY,
-                self.footer.clone(),
-            )
-            .font_weight(FontWeight::BOLD)
-            .text_center()
-            .text_color(rgb(QUIET))
-            .into_any_element(),
+            line(3.0, &self.footer[0]).into_any_element(),
+            line(12.5, &self.footer[1])
+                .flex()
+                .justify_center()
+                .gap(pen.px(3.0))
+                .child(link)
+                .into_any_element(),
         ]
     }
 }

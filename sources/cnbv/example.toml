@@ -26,7 +26,7 @@ panel = "#f5f5f5"
 [steps.search]
 scene = "form"
 browser = { tab = "STIV Consultas Externas", address = "stivconsultasexternas.cnbv.gob.mx/ConsultaInformacionEmisoras.aspx" }
-header = { government = "Gobierno de México", government_links = ["Trámites", "Gobierno"], office = "CNBV", office_links = ["Contacto", "Ayuda"] }
+header = { government = ["Gobierno de", "México"], government_links = ["Trámites", "Gobierno"], office = "CNBV", office_links = ["Contacto", "Ayuda"] }
 bar = "Consulta Pública de Información"
 title = "Consulta de Información de Emisoras"
 notice = """
@@ -43,9 +43,11 @@ button = "BUSCAR"
 viewer = "Ir a: Visor de Información Financiera XBRL"
 shown = ["Mostrar", "20", "registros"]
 loading = "Cargando…"
-footer = """
-Insurgentes Sur No. 1971  Col. Guadalupe Inn  C.P. 01020  México D.F.
-Centro de Atención a Usuarios Externo Tel. 1454-6808, horario de atención 9 - 18 hrs."""
+footer = [
+    "Insurgentes Sur No. 1971  Col. Guadalupe Inn  C.P. 01020  México D.F.",
+    "Centro de Atención a Usuarios Externo Tel. 1454-6808, horario de atención 9 - 18 hrs.",
+]
+footer_link = "CAU Externo"
 
 # The page has 385 companies. These are the first seven that it shows before the text and after each of its letters.
 [steps.search.company]
