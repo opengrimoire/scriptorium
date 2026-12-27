@@ -5,8 +5,8 @@
 use gpui::{
     Along, App, Axis, Bounds, DispatchPhase, Div, ElementId, Entity, EntityId, Hitbox,
     HitboxBehavior, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, ScrollHandle, Stateful, StyleRefinement, UniformListScrollHandle, Window, canvas, div,
-    fill, prelude::*, px,
+    Pixels, ScrollEvent, ScrollHandle, Stateful, StyleRefinement, UniformListScrollHandle, Window,
+    canvas, div, fill, prelude::*, px,
 };
 
 use crate::theme::{ROOT, theme, u};
@@ -217,8 +217,32 @@ impl Controls {
         }
     }
 
+    /// Scrolls with the wheel over the scrollbar, which can be outside its area.
+    fn wheel(&self, event: &ScrollEvent, window: &Window, cx: &mut App) {
+        if !self.placed.hitbox.should_handle_scroll(window) {
+            return;
+        }
+        let distance = f32::from(
+            event
+                .delta
+                .pixel_delta(window.line_height())
+                .along(self.axis),
+        );
+        if distance != 0.0 {
+            // The area can be below the pointer too, and would scroll a second time.
+            cx.stop_propagation();
+            self.scroll_to(self.scrolled() - distance, cx);
+        }
+    }
+
     fn listen(self, window: &mut Window) {
-        let (press, drag, release, leave) = (self.clone(), self.clone(), self.clone(), self);
+        let (press, drag, release, leave) =
+            (self.clone(), self.clone(), self.clone(), self.clone());
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                self.wheel(event, window, cx);
+            }
+        });
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble {
                 press.press(event, window, cx);
