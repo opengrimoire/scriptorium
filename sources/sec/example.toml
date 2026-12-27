@@ -1,0 +1,113 @@
+# What each step of the SEC does, with one real report: the annual report of Apple for the year that ended on
+# September 26, 2026. The app draws these values in the tooltip of the step. All of them come from the public pages
+# of the SEC, as they were on December 27, 2026.
+
+# The files that the script downloads.
+files = [
+    { name = "aapl-20260926.htm", size = 1650003, checksum = "bc6e71908b83b5260b23271176e4b8b709094670cb0f3bd8a9a44a9c91df8cbb" },
+    { name = "aapl-20260926.xsd", size = 63153, checksum = "7908337f58846aaddd841fa0991b14006760ad41e668fe936e5b0d1b6bd16b1f" },
+    { name = "aapl-20260926_cal.xml", size = 180513, checksum = "6e8be4c9457c6597dd6a6aea6f344984c7130c53c3cd13aa1c2b01e746b6bbfb" },
+    { name = "aapl-20260926_def.xml", size = 248834, checksum = "4e0a1ad65dd28101e4fa15ba85c5b929bc9eff327404c0391f5dbbd5834f528a" },
+    { name = "aapl-20260926_lab.xml", size = 825459, checksum = "0a17891af24144cbb881bfb8919f97dc78b5f97f6092a4d4b7383fc2a1627a33" },
+    { name = "aapl-20260926_pre.xml", size = 540356, checksum = "e55f3cc755468ccee8b1c201794cce2f085dfedda6e890cda1c9f10422bbc74e" },
+    { name = "FilingSummary.xml", size = 48480, checksum = "bbe3d2dac9c994bfa5323d2a20ccec8431cadf9e3c8478ee85d23854dd10db92" },
+]
+
+# The page of the company. The script asks for the same list as data:
+# https://data.sec.gov/submissions/CIK0000320193.json
+[steps.search]
+scene = "list"
+address = "sec.gov/edgar/browse/?CIK=320193"
+tab = "EDGAR"
+title = "Apple Inc."
+filters = ["All", "Annual & quarterly reports"]
+columns = ["Form type", "Filing date", "Reporting date"]
+all = [
+    ["4", "2026-12-23", "2026-12-22"],
+    ["144", "2026-12-22", ""],
+    ["4", "2026-12-17", "2026-12-15"],
+    ["4", "2026-12-17", "2026-12-15"],
+    ["4", "2026-12-10", "2026-12-08"],
+    ["4", "2026-12-03", "2026-12-01"],
+]
+wanted = [
+    ["10-K", "2026-11-03", "2026-09-26"],
+    ["10-Q", "2026-07-31", "2026-06-27"],
+    ["10-Q", "2026-05-01", "2026-03-28"],
+    ["10-Q", "2026-01-30", "2025-12-27"],
+    ["10-K", "2025-10-31", "2025-09-27"],
+    ["10-Q", "2025-08-01", "2025-06-28"],
+]
+
+# The page of the report. The script asks for the same list in the page that ends in "-index-headers.html".
+[steps.page]
+scene = "contents"
+address = "sec.gov/Archives/…/0000320193-26-000026-index.htm"
+tab = "EDGAR"
+title = "Form 10-K"
+columns = ["Seq", "Document", "Type", "Size"]
+
+[[steps.page.tables]]
+name = "Document Format Files"
+rows = [
+    ["1", "aapl-20260926.htm", "10-K", "1650003"],
+    ["2", "a10-kexhibit4109262026.htm", "EX-4.1", "116528"],
+    ["3", "a10-kexhibit101309262026.htm", "EX-10.13", "59434"],
+    ["4", "a10-kexhibit101409262026.htm", "EX-10.14", "75216"],
+    ["5", "a10-kexhibit101509262026.htm", "EX-10.15", "56834"],
+    ["6", "a10-kexhibit101609262026.htm", "EX-10.16", "74676"],
+    ["7", "a10-kexhibit1919262026.htm", "EX-19.1", "47083"],
+    ["8", "a10-kexhibit21109262026.htm", "EX-21.1", "12832"],
+    ["9", "a10-kexhibit23109262026.htm", "EX-23.1", "6251"],
+    ["10", "a10-kexhibit31109262026.htm", "EX-31.1", "10548"],
+    ["11", "a10-kexhibit31209262026.htm", "EX-31.2", "10596"],
+    ["12", "a10-kexhibit32109262026.htm", "EX-32.1", "8449"],
+    ["18", "aapl-20260926_g1.jpg", "GRAPHIC", "10963"],
+    ["19", "aapl-20260926_g2.jpg", "GRAPHIC", "145901"],
+    ["20", "image_0.jpg", "GRAPHIC", "2374"],
+    ["", "0000320193-26-000026.txt", "", "10902198"],
+]
+
+[[steps.page.tables]]
+name = "Data Files"
+rows = [
+    ["13", "aapl-20260926.xsd", "EX-101.SCH", "63153"],
+    ["14", "aapl-20260926_cal.xml", "EX-101.CAL", "180513"],
+    ["15", "aapl-20260926_def.xml", "EX-101.DEF", "248834"],
+    ["16", "aapl-20260926_lab.xml", "EX-101.LAB", "825459"],
+    ["17", "aapl-20260926_pre.xml", "EX-101.PRE", "540356"],
+    ["109", "aapl-20260926_htm.xml", "XML", "1629539"],
+]
+
+[steps.file]
+scene = "download"
+server = "sec.gov"
+
+[steps.save]
+scene = "save"
+folder = "sec / 320193 / 0000320193-26-000026"
+record = "manifest.json"
+
+# The number, as the document marks it. The dates are those of its context, "c-1".
+[steps.read]
+scene = "read"
+title = "Consolidated statements of operations"
+scale_note = "In millions"
+rows = [["Products", "355,533"], ["Services", "123,301"], ["Total net sales", "478,834"]]
+scale = 6
+unit = "usd"
+context = "c-1"
+from = "2025-09-28"
+to = "2026-09-26"
+document = "aapl-20260926.htm"
+place = "f-76"
+
+# The same number in https://data.sec.gov/api/xbrl/companyfacts/CIK0000320193.json, and a total with its lines.
+[steps.check]
+scene = "check"
+label = "Total net sales"
+source = "SEC"
+theirs = "478834000000"
+ours = "478834000000"
+total = ["Gross margin", "233,602"]
+lines = [["Total net sales", "478,834"], ["Total cost of sales", "-245,232"]]

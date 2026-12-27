@@ -23,6 +23,7 @@ mod report;
 mod runs;
 #[cfg(test)]
 mod samples;
+mod scenes;
 mod scroll;
 mod settings;
 mod shell;
