@@ -1,0 +1,479 @@
+//! Areas that scroll, and their scrollbar.
+//!
+//! A scrollbar is over the margin of its area and takes no space, so nothing moves when it appears.
+
+use gpui::{
+    Along, App, Axis, Bounds, DispatchPhase, Div, ElementId, Entity, EntityId, Hitbox,
+    HitboxBehavior, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, ScrollHandle, Stateful, StyleRefinement, UniformListScrollHandle, Window, canvas, div,
+    fill, prelude::*, px,
+};
+
+use crate::theme::{ROOT, theme, u};
+
+/// Width of the place where the thumb moves.
+const TRACK: f32 = 8.0;
+/// Space at each side of a vertical thumb.
+const SIDE: f32 = 2.0;
+/// Space at each side of a horizontal thumb.
+const HORIZONTAL_SIDE: f32 = 1.0;
+/// Shortest thumb, so that it is easy to hold.
+const SHORTEST: f32 = 24.0;
+/// A smaller distance than this comes from rounding, and needs no scrollbar.
+const LEAST: f32 = 2.0;
+/// How much of the text color a floating thumb has.
+const FLOATING: f32 = 0.22;
+/// The same, under the pointer.
+const FLOATING_HOVER: f32 = 0.55;
+
+/// The part of a scrollbar that moves, from the start of its track.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Thumb {
+    start: f32,
+    length: f32,
+}
+
+impl Thumb {
+    /// The thumb of an area that shows `visible` and can scroll `range` more. There is none if
+    /// everything is visible.
+    fn new(track: f32, visible: f32, range: f32, scrolled: f32, shortest: f32) -> Option<Self> {
+        if range <= LEAST || track <= 0.0 {
+            return None;
+        }
+        let length = (visible / (visible + range) * track)
+            .max(shortest)
+            .min(track);
+        let progress = (scrolled / range).clamp(0.0, 1.0);
+        Some(Self {
+            start: progress * (track - length),
+            length,
+        })
+    }
+
+    fn has(self, place: f32) -> bool {
+        (self.start..=self.start + self.length).contains(&place)
+    }
+
+    /// How much is scrolled when the middle of the thumb is at a place of the track.
+    fn scrolled_at(self, place: f32, track: f32, range: f32) -> f32 {
+        self.scrolled_by(place - self.length / 2.0, track, range)
+            .clamp(0.0, range)
+    }
+
+    /// How much more is scrolled when the thumb moves a distance.
+    fn scrolled_by(self, distance: f32, track: f32, range: f32) -> f32 {
+        let free = track - self.length;
+        if free > 0.0 {
+            distance / free * range
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Where the pointer took the thumb.
+#[derive(Clone, Copy)]
+struct Grab {
+    pointer: f32,
+    scrolled: f32,
+}
+
+/// What the pointer does with a scrollbar.
+#[derive(Default)]
+struct Pointer {
+    over: bool,
+    grab: Option<Grab>,
+}
+
+/// A scrollbar over the edge of its parent, which needs a relative position. It has to come after
+/// the area that scrolls.
+#[derive(IntoElement)]
+pub struct Scrollbar {
+    id: ElementId,
+    handle: ScrollHandle,
+    axis: Axis,
+    inset: f32,
+    outside: f32,
+    floating: bool,
+}
+
+impl Scrollbar {
+    /// The scrollbar at the right of an area.
+    pub fn new(id: impl Into<ElementId>, handle: &ScrollHandle) -> Self {
+        Self {
+            id: id.into(),
+            handle: handle.clone(),
+            axis: Axis::Vertical,
+            inset: SIDE,
+            outside: 0.0,
+            floating: false,
+        }
+    }
+
+    /// The scrollbar at the right of a list.
+    pub fn of_list(id: impl Into<ElementId>, handle: &UniformListScrollHandle) -> Self {
+        Self::new(id, &handle.0.borrow().base_handle)
+    }
+
+    /// Puts it at the bottom, to scroll to the sides.
+    pub fn horizontal(mut self) -> Self {
+        self.axis = Axis::Horizontal;
+        self
+    }
+}
+
+/// What a frame needs to draw a scrollbar and to use it.
+#[derive(Clone)]
+struct Placed {
+    hitbox: Hitbox,
+    track: Bounds<Pixels>,
+    thumb: Thumb,
+    range: f32,
+}
+
+/// The controls of a scrollbar, for the events of the pointer.
+#[derive(Clone)]
+struct Controls {
+    handle: ScrollHandle,
+    axis: Axis,
+    pointer: Entity<Pointer>,
+    view: EntityId,
+    placed: Placed,
+}
+
+impl Controls {
+    fn track(&self) -> f32 {
+        f32::from(self.placed.track.size.along(self.axis))
+    }
+
+    fn scrolled(&self) -> f32 {
+        -f32::from(self.handle.offset().along(self.axis))
+    }
+
+    fn scroll_to(&self, scrolled: f32, cx: &mut App) {
+        let scrolled = px(-scrolled.clamp(0.0, self.placed.range));
+        self.handle
+            .set_offset(self.handle.offset().apply_along(self.axis, |_| scrolled));
+        cx.notify(self.view);
+    }
+
+    fn set_grab(&self, grab: Option<Grab>, cx: &mut App) {
+        self.pointer.update(cx, |pointer, cx| {
+            pointer.grab = grab;
+            cx.notify();
+        });
+    }
+
+    fn set_over(&self, over: bool, cx: &mut App) {
+        self.pointer.update(cx, |pointer, cx| {
+            if pointer.over != over {
+                pointer.over = over;
+                cx.notify();
+            }
+        });
+    }
+
+    fn press(&self, event: &MouseDownEvent, window: &mut Window, cx: &mut App) {
+        if event.button != MouseButton::Left || !self.placed.hitbox.is_hovered(window) {
+            return;
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+        let pointer = f32::from(event.position.along(self.axis));
+        let place = pointer - f32::from(self.placed.track.origin.along(self.axis));
+        if !self.placed.thumb.has(place) {
+            self.scroll_to(
+                self.placed
+                    .thumb
+                    .scrolled_at(place, self.track(), self.placed.range),
+                cx,
+            );
+        }
+        let scrolled = self.scrolled();
+        self.set_grab(Some(Grab { pointer, scrolled }), cx);
+    }
+
+    fn drag(&self, event: &MouseMoveEvent, window: &Window, cx: &mut App) {
+        let Some(grab) = self.pointer.read(cx).grab else {
+            return self.set_over(self.placed.hitbox.is_hovered(window), cx);
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            // The button went up where the window does not see it.
+            return self.set_grab(None, cx);
+        }
+        cx.stop_propagation();
+        let distance = f32::from(event.position.along(self.axis)) - grab.pointer;
+        let more = self
+            .placed
+            .thumb
+            .scrolled_by(distance, self.track(), self.placed.range);
+        self.scroll_to(grab.scrolled + more, cx);
+    }
+
+    fn release(&self, event: &MouseUpEvent, cx: &mut App) {
+        if event.button == MouseButton::Left && self.pointer.read(cx).grab.is_some() {
+            cx.stop_propagation();
+            self.set_grab(None, cx);
+        }
+    }
+
+    fn listen(self, window: &mut Window) {
+        let (press, drag, release, leave) = (self.clone(), self.clone(), self.clone(), self);
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble {
+                press.press(event, window, cx);
+            }
+        });
+        // While the thumb moves, nothing else sees the pointer.
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture {
+                drag.drag(event, window, cx);
+            }
+        });
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture {
+                release.release(event, cx);
+            }
+        });
+        window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble {
+                leave.set_over(false, cx);
+            }
+        });
+    }
+}
+
+impl RenderOnce for Scrollbar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colors = theme(cx);
+        let pointer = window.use_keyed_state(self.id, cx, |_, _| Pointer::default());
+        let view = window.current_view();
+        let (usual, active) = if self.floating {
+            (
+                colors.text.opacity(FLOATING),
+                colors.text.opacity(FLOATING_HOVER),
+            )
+        } else {
+            (colors.thumb, colors.muted)
+        };
+        let (axis, handle, inset) = (self.axis, self.handle, self.inset);
+        let measured = handle.clone();
+        let bar = canvas(
+            move |place: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+                let scale = window.rem_size() / px(ROOT);
+                // It starts and ends with the area, which can be smaller than the parent.
+                let area = measured.bounds();
+                let track = match axis {
+                    Axis::Vertical => Bounds::from_corners(
+                        gpui::point(place.left(), area.top() + px(inset * scale)),
+                        gpui::point(place.right(), area.bottom() - px(inset * scale)),
+                    ),
+                    Axis::Horizontal => Bounds::from_corners(
+                        gpui::point(area.left() + px(inset * scale), place.top()),
+                        gpui::point(area.right() - px(inset * scale), place.bottom()),
+                    ),
+                };
+                let range = f32::from(measured.max_offset().along(axis));
+                let thumb = Thumb::new(
+                    f32::from(track.size.along(axis)),
+                    f32::from(area.size.along(axis)),
+                    range,
+                    -f32::from(measured.offset().along(axis)),
+                    SHORTEST * scale,
+                )?;
+                Some(Placed {
+                    hitbox: window.insert_hitbox(track, HitboxBehavior::BlockMouseExceptScroll),
+                    track,
+                    thumb,
+                    range,
+                })
+            },
+            move |_, placed: Option<Placed>, window, cx| {
+                let Some(placed) = placed else {
+                    return;
+                };
+                let scale = window.rem_size() / px(ROOT);
+                let (start, length) = (px(placed.thumb.start), px(placed.thumb.length));
+                let mut thumb = placed.track;
+                match axis {
+                    Axis::Vertical => {
+                        thumb.origin.y += start;
+                        thumb.size.height = length;
+                        thumb.origin.x += px(SIDE * scale);
+                        thumb.size.width -= px(2.0 * SIDE * scale);
+                    }
+                    Axis::Horizontal => {
+                        thumb.origin.x += start;
+                        thumb.size.width = length;
+                        thumb.origin.y += px(HORIZONTAL_SIDE * scale);
+                        thumb.size.height -= px(2.0 * HORIZONTAL_SIDE * scale);
+                    }
+                }
+                let state = pointer.read(cx);
+                let color = if state.over || state.grab.is_some() {
+                    active
+                } else {
+                    usual
+                };
+                let radius = thumb.size.width.min(thumb.size.height) / 2.0;
+                window.paint_quad(fill(thumb, color).corner_radii(radius));
+                Controls {
+                    handle,
+                    axis,
+                    pointer,
+                    view,
+                    placed,
+                }
+                .listen(window);
+            },
+        )
+        .absolute();
+        match axis {
+            Axis::Vertical => bar.top_0().bottom_0().right(u(-self.outside)).w(u(TRACK)),
+            Axis::Horizontal => bar.left_0().right_0().bottom(u(-self.outside)).h(u(TRACK)),
+        }
+    }
+}
+
+/// An area that scrolls down, with its scrollbar. Its styles are those of the outer part, which does
+/// not scroll.
+#[derive(IntoElement)]
+pub struct Scroll {
+    id: ElementId,
+    area: Stateful<Div>,
+    handle: Option<ScrollHandle>,
+    inset: f32,
+    outside: f32,
+    floating: bool,
+    style: StyleRefinement,
+}
+
+impl Scroll {
+    /// The margins belong to the area, so that the scrollbar has a place at the right.
+    pub fn new(id: impl Into<ElementId>, area: Stateful<Div>) -> Self {
+        Self {
+            id: id.into(),
+            area,
+            handle: None,
+            inset: SIDE,
+            outside: 0.0,
+            floating: false,
+            style: StyleRefinement::default(),
+        }
+    }
+
+    /// Uses this handle, for a view that has to know or to change the position.
+    pub fn track(mut self, handle: &ScrollHandle) -> Self {
+        self.handle = Some(handle.clone());
+        self
+    }
+
+    /// Space above and below the scrollbar, for an area with round corners.
+    pub fn inset(mut self, inset: f32) -> Self {
+        self.inset = inset;
+        self
+    }
+
+    /// Puts the scrollbar out of the area, over the margin of what has it.
+    pub fn outside(mut self, outside: f32) -> Self {
+        self.outside = outside;
+        self
+    }
+
+    /// Uses the colors for a menu or a dialog.
+    pub fn floating(mut self) -> Self {
+        self.floating = true;
+        self
+    }
+}
+
+impl Styled for Scroll {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for Scroll {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let handle = self.handle.unwrap_or_else(|| {
+            window
+                .use_keyed_state(self.id.clone(), cx, |_, _| ScrollHandle::new())
+                .read(cx)
+                .clone()
+        });
+        let mut bar = Scrollbar::new((self.id, "bar"), &handle);
+        bar.inset = self.inset;
+        bar.outside = self.outside;
+        bar.floating = self.floating;
+        let mut outer = div().relative().flex().flex_col().min_w_0().min_h_0();
+        outer.style().refine(&self.style);
+        outer
+            .child(
+                self.area
+                    .flex_auto()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&handle),
+            )
+            .child(bar)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thumb_shows_the_visible_part() {
+        let thumb = |scrolled| Thumb::new(200.0, 100.0, 300.0, scrolled, SHORTEST);
+        let place = |start| {
+            Some(Thumb {
+                start,
+                length: 50.0,
+            })
+        };
+        assert_eq!(thumb(0.0), place(0.0));
+        assert_eq!(thumb(150.0), place(75.0));
+        assert_eq!(thumb(300.0), place(150.0));
+    }
+
+    #[test]
+    fn a_thumb_is_never_too_short_and_never_leaves_the_track() {
+        let end = Thumb::new(200.0, 100.0, 100_000.0, 200_000.0, SHORTEST);
+        assert_eq!(
+            end,
+            Some(Thumb {
+                start: 200.0 - SHORTEST,
+                length: SHORTEST,
+            })
+        );
+        let small = Thumb::new(10.0, 10.0, 100.0, 50.0, SHORTEST);
+        assert_eq!(
+            small,
+            Some(Thumb {
+                start: 0.0,
+                length: 10.0,
+            })
+        );
+    }
+
+    #[test]
+    fn there_is_no_thumb_without_a_place_to_go() {
+        assert_eq!(Thumb::new(200.0, 100.0, 0.0, 0.0, SHORTEST), None);
+        assert_eq!(Thumb::new(200.0, 100.0, LEAST, 0.0, SHORTEST), None);
+        assert_eq!(Thumb::new(0.0, 100.0, 300.0, 0.0, SHORTEST), None);
+    }
+
+    #[test]
+    fn a_press_on_the_track_goes_there() {
+        let thumb = Thumb {
+            start: 0.0,
+            length: 50.0,
+        };
+        assert_eq!(thumb.scrolled_at(100.0, 200.0, 300.0), 150.0);
+        assert_eq!(thumb.scrolled_at(0.0, 200.0, 300.0), 0.0);
+        assert_eq!(thumb.scrolled_at(200.0, 200.0, 300.0), 300.0);
+        assert_eq!(thumb.scrolled_by(15.0, 200.0, 300.0), 30.0);
+    }
+}

@@ -21,6 +21,7 @@ use crate::cells::{paint_cell, sample};
 use crate::grid::{Cell, Columns, Direction, Grid, Row, company_of, is_late};
 use crate::language::{QUARTERS, REPORTS, language, texts};
 use crate::plan::{PlanEvent, PlanView};
+use crate::scroll::{Scroll, Scrollbar};
 use crate::store::Store;
 use crate::theme::{ROOT, theme, u};
 use crate::ui::{
@@ -500,6 +501,7 @@ impl Render for MapView {
             .flex()
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -508,7 +510,8 @@ impl Render for MapView {
                     .pt(u(12.0))
                     .child(self.legend(cx))
                     .child(self.years(cx))
-                    .child(self.rows(cx)),
+                    .child(self.rows(cx))
+                    .child(Scrollbar::of_list("map-bar", &self.list)),
             )
             .when(!self.selection.is_empty(), |view| {
                 view.child(self.panel(cx))
@@ -873,16 +876,10 @@ impl MapView {
                 language(cx).count(count, &QUARTERS).into()
             }
         };
-        div()
+        let panel = div()
             .id("panel")
             .flex()
             .flex_col()
-            .flex_none()
-            .w(u(PANEL))
-            .h_full()
-            .overflow_y_scroll()
-            .border_l_1()
-            .border_color(colors.rule)
             .px(u(20.0))
             .py(u(12.0))
             .gap(u(8.0))
@@ -903,7 +900,13 @@ impl MapView {
                 Some(cell) => panel.children(self.details(cell, cx)),
                 None => panel.child(self.by_state(cx)),
             })
-            .child(self.plan.clone())
+            .child(self.plan.clone());
+        Scroll::new("panel-scroll", panel)
+            .flex_none()
+            .w(u(PANEL))
+            .h_full()
+            .border_l_1()
+            .border_color(colors.rule)
     }
 
     fn by_state(&self, cx: &App) -> impl IntoElement + use<> {

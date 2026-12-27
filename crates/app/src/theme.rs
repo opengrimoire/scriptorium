@@ -53,7 +53,9 @@ pub struct Theme {
     pub text: Hsla,
     /// Second level of text.
     pub text_2: Hsla,
-    /// Text that explains a setting.
+    /// The part of a scrollbar that moves.
+    pub thumb: Hsla,
+    /// Text that explains a setting. Also a scrollbar under the pointer.
     pub muted: Hsla,
     /// Third level of text.
     pub text_3: Hsla,
@@ -104,6 +106,7 @@ impl Theme {
             rule_strong: color(0x82_82_8E),
             text: color(0x17_17_1F),
             text_2: color(0x52_52_5C),
+            thumb: color(0xE2_E2_E7),
             muted: color(0x6F_6F_7A),
             text_3: color(0x67_67_72),
             accent: color(0x40_40_48),
@@ -136,6 +139,7 @@ impl Theme {
             rule_strong: color(0x86_86_92),
             text: color(0xEC_EC_F2),
             text_2: color(0xC2_C2_CC),
+            thumb: color(0x33_34_36),
             muted: color(0x9C_9C_A8),
             text_3: color(0xA8_A8_B4),
             accent: color(0xEC_EC_F2),

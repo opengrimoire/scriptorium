@@ -18,12 +18,13 @@ use crate::pipelines::PipelinesView;
 use crate::preferences::{Preferences, PreferencesEvent, change};
 use crate::report::ReportView;
 use crate::runs::{RunsEvent, RunsView};
+use crate::scroll::Scroll;
 use crate::settings::Place;
 use crate::store::{Link, Store, StoreEvent};
 use crate::theme::{Appearance, Percent, ROOT, ZOOMS, apply, font, set_text_size, theme, u};
 use crate::ui::{
-    Button, Look, SMALL_CONTROL, Side, TOOLTIP_DELAY, TextStyles, focus_next_inside,
-    focus_previous_inside, help, icon, in_the_middle, popup, tooltip,
+    Button, Look, POPUP_EDGE, POPUP_SPACE, SMALL_CONTROL, Side, TOOLTIP_DELAY, TextStyles,
+    focus_next_inside, focus_previous_inside, help, icon, in_the_middle, popup, tooltip,
 };
 
 actions!(
@@ -102,13 +103,13 @@ const RUN_TAG: &str = "run-";
 /// A view, with its own tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
-    Map,
     Dashboard,
+    Map,
     Pipelines,
     Runs,
 }
 
-const VIEWS: [View; 4] = [View::Map, View::Dashboard, View::Pipelines, View::Runs];
+const VIEWS: [View; 4] = [View::Dashboard, View::Map, View::Pipelines, View::Runs];
 
 impl View {
     /// The view at a position, which starts at 1.
@@ -202,7 +203,7 @@ impl Shell {
         ];
         let shell = Self {
             store,
-            view: View::Map,
+            view: View::Dashboard,
             map,
             dashboard,
             pipelines,
@@ -618,7 +619,7 @@ impl Shell {
         let panel = self.places.then(|| {
             let this = cx.entity();
             popup(
-                self.places_panel(&place, state, lost, cx),
+                self.places_panel(&place, state, lost, window, cx),
                 Side::Below,
                 move |window, cx| {
                     this.update(cx, |this, cx| this.close_places(window, cx));
@@ -662,6 +663,7 @@ impl Shell {
         place: &Place,
         state: &'static str,
         lost: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<gpui::Div> {
         let colors = theme(cx);
@@ -701,19 +703,8 @@ impl Shell {
             host: place.host.clone(),
             practice: !place.practice,
         };
-        let (next, previous) = (self.places_focus.clone(), self.places_focus.clone());
-        div()
-            .id("places")
-            .role(Role::Menu)
-            .aria_label(texts.data)
-            .track_focus(&self.places_focus)
-            .tab_group()
-            .on_action(move |_: &NextControl, window, cx| focus_next_inside(&next, window, cx))
-            .on_action(move |_: &PreviousControl, window, cx| {
-                focus_previous_inside(&previous, window, cx);
-            })
-            .w(u(240.0))
-            .overflow_y_scroll()
+        let lines = div()
+            .id("places-lines")
             .child(
                 div()
                     .px(u(8.0))
@@ -748,7 +739,32 @@ impl Shell {
                         },
                     )),
                 ))
+            });
+        let (next, previous) = (self.places_focus.clone(), self.places_focus.clone());
+        div()
+            .id("places")
+            .role(Role::Menu)
+            .aria_label(texts.data)
+            .track_focus(&self.places_focus)
+            .tab_group()
+            .on_action(move |_: &NextControl, window, cx| focus_next_inside(&next, window, cx))
+            .on_action(move |_: &PreviousControl, window, cx| {
+                focus_previous_inside(&previous, window, cx);
             })
+            .w(u(240.0))
+            .max_h(
+                inside(window).size.height
+                    - u(TITLE_BAR).to_pixels(window.rem_size())
+                    - px(2.0 * POPUP_SPACE),
+            )
+            .flex()
+            .flex_col()
+            .child(
+                Scroll::new("places-scroll", lines)
+                    .inset(0.0)
+                    .outside(POPUP_EDGE)
+                    .floating(),
+            )
     }
 
     /// What is wrong with the connection or the data, above the view.
@@ -926,7 +942,7 @@ mod tests {
 
     #[test]
     fn a_position_leads_to_its_view() {
-        assert_eq!(View::at(1), Some(View::Map));
+        assert_eq!(View::at(1), Some(View::Dashboard));
         assert_eq!(View::at(4), Some(View::Runs));
         assert_eq!(View::at(5), None);
         assert_eq!(View::at(LAST_VIEW), Some(View::Runs));
@@ -935,9 +951,9 @@ mod tests {
 
     #[test]
     fn the_views_go_around() {
-        assert_eq!(View::Map.after(1), View::Dashboard);
-        assert_eq!(View::Runs.after(1), View::Map);
-        assert_eq!(View::Map.after(VIEWS.len() - 1), View::Runs);
+        assert_eq!(View::Dashboard.after(1), View::Map);
+        assert_eq!(View::Runs.after(1), View::Dashboard);
+        assert_eq!(View::Dashboard.after(VIEWS.len() - 1), View::Runs);
     }
 
     #[test]

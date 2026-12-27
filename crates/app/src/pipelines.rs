@@ -13,6 +13,7 @@ use scriptorium_protocol::{
 
 use crate::assets::Icon;
 use crate::language::{REQUESTS, group, language, texts};
+use crate::scroll::Scroll;
 use crate::store::Store;
 use crate::theme::{Theme, theme, u};
 use crate::ui::{
@@ -106,15 +107,9 @@ pub fn script_color(state: ScriptState, colors: Theme) -> Hsla {
 
 impl Render for PipelinesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = div()
-            .id("pipelines")
-            .size_full()
-            .overflow_y_scroll()
-            .px(u(20.0))
-            .pt(u(12.0))
-            .pb(u(24.0));
+        let view = div().id("pipelines").px(u(20.0)).pt(u(12.0)).pb(u(24.0));
         let Some(catalog) = self.store.read(cx).catalog().cloned() else {
-            return view;
+            return Scroll::new("pipelines-scroll", view).size_full();
         };
         let source = catalog
             .sources
@@ -122,9 +117,10 @@ impl Render for PipelinesView {
             .find(|source| Some(&source.id) == self.chosen.as_ref())
             .or(catalog.sources.first());
         let Some(source) = source else {
-            return view;
+            return Scroll::new("pipelines-scroll", view).size_full();
         };
-        view.child(Self::sources(&catalog, source, cx))
+        let view = view
+            .child(Self::sources(&catalog, source, cx))
             .child(diagram(&source.pipeline, cx).mt(u(28.0)))
             .child(
                 div()
@@ -134,7 +130,8 @@ impl Render for PipelinesView {
                     .gap(u(48.0))
                     .child(limits(&source.pipeline, cx).flex_none().w(relative(0.36)))
                     .child(times(&catalog, source, cx).flex_1().min_w_0()),
-            )
+            );
+        Scroll::new("pipelines-scroll", view).size_full()
     }
 }
 

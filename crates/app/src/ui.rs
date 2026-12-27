@@ -12,6 +12,7 @@ use gpui::{
 use crate::assets::Icon;
 use crate::frame::{inside, round_as_window};
 use crate::language::texts;
+use crate::scroll::Scroll;
 use crate::shell::{GoToView, NextControl, NextView, PreviousControl, PreviousView};
 use crate::theme::{font, t, theme, u};
 
@@ -137,6 +138,17 @@ pub enum Look {
     Frame,
 }
 
+/// What a button shows for a while in place of its text. Its width stays the same, so each text has to
+/// be shorter than the usual one.
+pub enum Status {
+    /// It works, and nobody can press it again.
+    Busy(&'static str),
+    /// It is done.
+    Done(&'static str),
+    /// It did not work. The detail is the tooltip.
+    Failed(&'static str, SharedString),
+}
+
 /// What a control does when it is pressed.
 type Press = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -151,6 +163,7 @@ pub struct Button {
     selected: Option<bool>,
     open: Option<bool>,
     disabled: bool,
+    status: Option<Status>,
     press: Option<Press>,
 }
 
@@ -166,6 +179,7 @@ impl Button {
             selected: None,
             open: None,
             disabled: false,
+            status: None,
             press: None,
         }
     }
@@ -209,6 +223,12 @@ impl Button {
         self
     }
 
+    /// Shows how its action goes, in the button itself.
+    pub fn status(mut self, status: Option<Status>) -> Self {
+        self.status = status;
+        self
+    }
+
     /// What it does.
     pub fn on_press(
         mut self,
@@ -236,10 +256,21 @@ impl RenderOnce for Button {
         };
         let label = self.label.clone();
         let has_tooltip = !matches!(self.look, Look::Small | Look::Beside);
+        let busy = matches!(self.status, Some(Status::Busy(_)));
+        let (status, detail) = match self.status {
+            None => (None, None),
+            Some(Status::Busy(text)) => (Some((self.icon, text, colors.text_2)), None),
+            Some(Status::Done(text)) => (Some((Some(Icon::Check), text, colors.positive)), None),
+            Some(Status::Failed(text, detail)) => (
+                Some((Some(Icon::Warning), text, colors.negative)),
+                Some(detail),
+            ),
+        };
+        let spoken = status.map_or_else(|| self.label.clone(), |(_, text, _)| text.into());
         div()
             .id(self.id)
             .role(Role::Button)
-            .aria_label(self.label.clone())
+            .aria_label(spoken)
             .when_some(self.open, |button, open| button.aria_expanded(open))
             .when_some(self.selected, |button, selected| {
                 button.aria_toggled(if selected {
@@ -288,6 +319,9 @@ impl RenderOnce for Button {
                 button
                     .tab_index(0)
                     .focus_visible(move |style| style.border_color(colors.select))
+            })
+            .when(!self.disabled && !busy, |button| {
+                button
                     .hover(move |style| style.bg(hover))
                     .when_some(self.press, |button, press| {
                         button.on_click(move |event, window, cx| {
@@ -296,8 +330,35 @@ impl RenderOnce for Button {
                         })
                     })
             })
-            .children(self.icon.map(|picture| icon(picture).size(u(picture_size))))
-            .when(!self.only_icon, |button| button.child(self.label))
+            .map(|button| {
+                let content = |picture: Option<Icon>, text: Option<SharedString>| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(u(8.0))
+                        .children(picture.map(|picture| icon(picture).size(u(picture_size))))
+                        .children(text)
+                };
+                let usual = content(self.icon, (!self.only_icon).then_some(self.label));
+                match status {
+                    None => button.child(usual),
+                    // The usual text still gives the width.
+                    Some((picture, text, color)) => {
+                        button.relative().child(usual.invisible()).child(
+                            content(picture, Some(text.into()))
+                                .absolute()
+                                .inset_0()
+                                .text_color(color),
+                        )
+                    }
+                }
+            })
+            .when_some(detail, |button, detail| {
+                button
+                    .tooltip(move |_, cx| tooltip(detail.clone(), cx))
+                    .tooltip_show_delay(TOOLTIP_DELAY)
+            })
             .when(self.only_icon && !open && has_tooltip, |button| {
                 button
                     .tooltip(move |_, cx| tooltip(label.clone(), cx))
@@ -506,6 +567,9 @@ pub fn focus_previous_inside(area: &FocusHandle, window: &mut Window, cx: &mut A
     window.focus(&last, cx);
 }
 
+/// Space around the content of a dialog.
+const DIALOG_EDGE: f32 = 20.0;
+
 /// A dialog over the whole window. A press outside of it closes it.
 pub fn dialog(
     label: &'static str,
@@ -515,12 +579,14 @@ pub fn dialog(
     window: &Window,
     cx: &App,
 ) -> AnyElement {
-    let panel = div()
-        .id("dialog")
-        .overflow_y_scroll()
-        .w(u(420.0))
-        .p(u(20.0))
-        .child(content);
+    let panel = div().id("dialog").flex().flex_col().w(u(420.0)).child(
+        Scroll::new(
+            "dialog-scroll",
+            div().id("dialog-content").p(u(DIALOG_EDGE)).child(content),
+        )
+        .inset(DIALOG_EDGE)
+        .floating(),
+    );
     modal(label, focus, panel, close, window, cx)
 }
 
@@ -590,6 +656,9 @@ pub enum Side {
 /// Space between a popup and its control.
 pub const POPUP_SPACE: f32 = 6.0;
 
+/// Space around the lines of a popup. Its scrollbar is there.
+pub const POPUP_EDGE: f32 = 6.0;
+
 /// A menu at the bottom right of a control, above everything else.
 ///
 /// A press outside of it only closes it. If the press also reached the control, it would open the
@@ -638,7 +707,7 @@ pub fn popup(
                     .child(
                         menu.occlude()
                             .max_w(size.width * MODAL_PART)
-                            .p(u(6.0))
+                            .p(u(POPUP_EDGE))
                             .rounded(u(12.0))
                             .border_1()
                             .border_color(colors.rule)

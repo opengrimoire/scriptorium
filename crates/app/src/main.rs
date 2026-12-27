@@ -22,6 +22,7 @@ mod report;
 mod runs;
 #[cfg(test)]
 mod samples;
+mod scroll;
 mod settings;
 mod shell;
 mod store;

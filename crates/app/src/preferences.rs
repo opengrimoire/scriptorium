@@ -13,6 +13,7 @@ use crate::assets::Icon;
 use crate::frame::inside;
 use crate::language::{Language, texts};
 use crate::planned::PLANNED;
+use crate::scroll::Scroll;
 use crate::settings::Settings;
 use crate::shell::{Back, NextControl, PreviousControl, apply_language};
 use crate::store::Store;
@@ -20,8 +21,8 @@ use crate::theme::{
     self, Appearance, Percent, ROOT, TEXT_SIZES, TYPEFACES, Typeface, ZOOMS, apply_font, theme, u,
 };
 use crate::ui::{
-    Button, Look, POPUP_SPACE, SMALL_CONTROL, Side, TOOLTIP_DELAY, TextStyles, icon, modal, popup,
-    tooltip,
+    Button, Look, POPUP_EDGE, POPUP_SPACE, SMALL_CONTROL, Side, TOOLTIP_DELAY, TextStyles, icon,
+    modal, popup, tooltip,
 };
 
 /// Width of the settings.
@@ -473,18 +474,19 @@ impl Preferences {
                     .child(self.setting(field, window, cx)),
             );
         }
-        div()
+        let wide = is_wide(window);
+        let content = div()
             .id("appearance")
             .flex()
-            .flex_1()
             .flex_col()
             .gap(u(11.0))
-            .min_w_0()
+            .p(u(if wide { 32.0 } else { 16.0 }))
+            .children(parts);
+        Scroll::new("appearance-scroll", content)
+            .track(&self.content)
+            .inset(if wide { 24.0 } else { 16.0 })
+            .flex_1()
             .h_full()
-            .p(u(if is_wide(window) { 32.0 } else { 16.0 }))
-            .overflow_y_scroll()
-            .track_scroll(&self.content)
-            .children(parts)
     }
 
     fn setting(
@@ -710,23 +712,34 @@ impl Preferences {
             }))
             .w(u(width))
             .max_h(height)
-            .overflow_y_scroll()
-            .track_scroll(&self.lines)
+            .flex()
+            .flex_col()
             .note()
-            .children(choices.iter().enumerate().map(|(index, choice)| {
-                line(index, choice, index == chosen, index == active, cx)
-                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                        if let Some(menu) = &mut this.menu
-                            && menu.active != index
-                        {
-                            menu.active = index;
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.choose(field, index, window, cx);
-                    }))
-            }))
+            .child(
+                Scroll::new(
+                    "menu-scroll",
+                    div()
+                        .id("menu-lines")
+                        .children(choices.iter().enumerate().map(|(index, choice)| {
+                            line(index, choice, index == chosen, index == active, cx)
+                                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                    if let Some(menu) = &mut this.menu
+                                        && menu.active != index
+                                    {
+                                        menu.active = index;
+                                        cx.notify();
+                                    }
+                                }))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.choose(field, index, window, cx);
+                                }))
+                        })),
+                )
+                .track(&self.lines)
+                .inset(0.0)
+                .outside(POPUP_EDGE)
+                .floating(),
+            )
     }
 }
 
