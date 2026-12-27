@@ -19,6 +19,8 @@ use crate::store::Store;
 use crate::theme::{theme, u};
 use crate::ui::{ROW, TOOLTIP_DELAY, TextStyles, icon, tooltip_with_title};
 
+/// Usual smallest width of a list. Without space for two, one goes below the other.
+const COLUMN: f32 = 280.0;
 /// The states, from the best one to the missing ones.
 const STATES: [CellState; 6] = [
     CellState::Report(ReportState::Published),
@@ -65,9 +67,21 @@ impl Render for DashboardView {
                     .mt(u(36.0))
                     .flex()
                     .items_start()
-                    .gap(u(48.0))
-                    .child(coming(&catalog, today, cx).flex_1().min_w_0())
-                    .child(storage(&catalog, cx).flex_1().min_w_0()),
+                    .flex_wrap()
+                    .gap_x(u(48.0))
+                    .gap_y(u(36.0))
+                    .child(
+                        coming(&catalog, today, cx)
+                            .flex_1()
+                            .flex_basis(u(COLUMN))
+                            .min_w_0(),
+                    )
+                    .child(
+                        storage(&catalog, cx)
+                            .flex_1()
+                            .flex_basis(u(COLUMN))
+                            .min_w_0(),
+                    ),
             )
             .child(sources(&catalog, cx).mt(u(36.0)));
         Scroll::new("dashboard-scroll", view).size_full()
