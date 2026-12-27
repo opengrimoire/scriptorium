@@ -1,21 +1,22 @@
 //! Finds runs that ended without a word, for example after a power cut, and records it.
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, OpenOptions, TryLockError};
 
 use jiff::Timestamp;
 use scriptorium_protocol::{Event, Run, RunState, StopReason};
 
+use crate::definitions::Definition;
 use crate::engine::script_name;
 use crate::files::sha256_of;
 use crate::folders::Folders;
-use crate::plan::{Job, find_source, full_path, original_path};
-use crate::records::{Original, Records};
+use crate::plan::{Job, file_path, find_source, full_path, original_path};
+use crate::records::{File, Original, Records};
 use crate::{Error, Result};
 
 /// The lock of a source. The system opens it when the process ends, whatever the reason.
 #[derive(Debug)]
 pub struct SourceLock {
-    _file: File,
+    _file: fs::File,
 }
 
 /// Takes the lock of a source, or returns none if another process has it.
@@ -112,11 +113,10 @@ fn adopt(folders: &Folders, records: &mut Records, run: &Run) -> Result<()> {
     else {
         return Ok(());
     };
-    let job = Job {
-        target: target.clone(),
-        report: listing.report,
-        received: listing.received,
-    };
+    let job = Job::new(&listing);
+    if definition.has_folders() {
+        return adopt_file(folders, records, run, &definition, &job);
+    }
     let path = original_path(&definition, &job)?;
     let full = full_path(folders, &path);
     let known = records
@@ -126,14 +126,7 @@ fn adopt(folders: &Folders, records: &mut Records, run: &Run) -> Result<()> {
     if known || !full.is_file() {
         return Ok(());
     }
-    let (address, saved) = records
-        .log(run.id, 0)?
-        .into_iter()
-        .rev()
-        .find_map(|entry| match entry.event {
-            Event::Request { address, .. } => Some((address, entry.at)),
-            _ => None,
-        })
+    let (address, saved) = last_request(records, run)?
         .ok_or_else(|| Error::NotFound(format!("the request of {path}")))?;
     let (checksum, bytes) = sha256_of(&full)?;
     records.add_original(
@@ -150,4 +143,50 @@ fn adopt(folders: &Folders, records: &mut Records, run: &Run) -> Result<()> {
             script: script_name(definition.id),
         },
     )
+}
+
+/// Records the last file of a report that has more than one. The next run asks for the files that are missing.
+fn adopt_file(
+    folders: &Folders,
+    records: &mut Records,
+    run: &Run,
+    definition: &Definition,
+    job: &Job,
+) -> Result<()> {
+    let Some((address, saved)) = last_request(records, run)? else {
+        return Ok(());
+    };
+    // An address without a safe name never gave a file.
+    let Ok(path) = file_path(definition, job, &address) else {
+        return Ok(());
+    };
+    let full = full_path(folders, &path);
+    let known = records
+        .files(definition.id, &job.report)?
+        .iter()
+        .any(|file| file.path == path);
+    if known || !full.is_file() {
+        return Ok(());
+    }
+    let (checksum, bytes) = sha256_of(&full)?;
+    let file = File {
+        path,
+        bytes,
+        checksum,
+        address,
+        saved,
+    };
+    records.add_file(run.id, definition.id, &job.report, &job.target, &file)
+}
+
+/// Returns the address and the time of the last request of a run.
+fn last_request(records: &Records, run: &Run) -> Result<Option<(String, Timestamp)>> {
+    Ok(records
+        .log(run.id, 0)?
+        .into_iter()
+        .rev()
+        .find_map(|entry| match entry.event {
+            Event::Request { address, .. } => Some((address, entry.at)),
+            _ => None,
+        }))
 }

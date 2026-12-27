@@ -66,12 +66,20 @@ pub struct Definition {
     pub pipeline: Pipeline,
     /// Data that is not a report.
     pub datasets: Vec<DatasetFile>,
-    /// Ending of the names of its original files, if this program runs the script.
+    /// Ending of the names of its original files, if each report has one file.
     pub file_ending: Option<String>,
     /// Name that the program tells the source, if this program sends the requests.
     pub client: Option<String>,
     /// The companies, if the file of the source lists them.
     pub companies: Vec<CompanyFile>,
+}
+
+impl Definition {
+    /// Tells whether each report has a folder with several files, and not one file.
+    #[must_use]
+    pub const fn has_folders(&self) -> bool {
+        self.file_ending.is_none()
+    }
 }
 
 /// Data that is not a report, in the folder of another program.
@@ -281,8 +289,9 @@ mod tests {
             let source = find(id);
             assert!(regions.iter().any(|region| region.id == source.region));
             assert!(source.pipeline.wait.from >= source.pipeline.shortest_wait);
-            if source.script != ScriptState::Elsewhere {
-                assert!(source.file_ending.is_some());
+            assert_eq!(source.script, ScriptState::Working);
+            assert!(source.client.is_some() || id == "practice");
+            if source.file_ending.is_some() {
                 assert!(source.pipeline.requests().all(|step| step.requests == 1));
             }
         }

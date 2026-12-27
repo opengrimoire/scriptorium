@@ -11,10 +11,12 @@ use crate::cnbv::{self, CnbvScript};
 use crate::config::Settings;
 use crate::engine::{Engine, Memory, RealWorld, Script};
 use crate::folders::Folders;
+use crate::grimoire::Grimoire;
 use crate::plan::{Prepared, prepare};
 use crate::practice::{self, PracticeScript};
 use crate::records::Records;
 use crate::recovery::{SourceLock, lock, recover_source};
+use crate::sec::{self, SecScript};
 use crate::{Error, Result};
 
 /// A process that looks for interrupted runs holds the lock for a moment, so one more try can work.
@@ -104,6 +106,14 @@ fn follow(folders: &Folders, mut run: Started) -> Result<()> {
             plan.work.reports,
         )),
         cnbv::SOURCE => Box::new(CnbvScript::new(definition)?),
+        sec::SOURCE => {
+            let folder = run
+                .settings
+                .finance_grimoire
+                .clone()
+                .ok_or_else(|| Error::NotFound("the folder of Finance Grimoire".to_owned()))?;
+            Box::new(SecScript::new(definition, Grimoire::new(folder).filers()?)?)
+        }
         other => return Err(Error::NotFound(format!("the script of {other}"))),
     };
     Engine {

@@ -21,7 +21,7 @@ use crate::grimoire::{Grimoire, Stored};
 use crate::plan::{full_path, prepare};
 use crate::records::Records;
 use crate::work::failure;
-use crate::{Error, Result, catalog, cnbv, numbers, practice, recovery};
+use crate::{Error, Result, catalog, cnbv, numbers, practice, recovery, sec};
 
 /// Longest time between two looks at the records.
 const LOOK: Duration = Duration::from_millis(500);
@@ -31,9 +31,6 @@ const RECOVERY: Duration = Duration::from_secs(5);
 const MISSED: u64 = 4;
 /// Size of a part of a document.
 const CHUNK: u64 = 1024 * 1024;
-/// The source whose files Finance Grimoire has.
-const GRIMOIRE_SOURCE: &str = "sec";
-
 /// Answers questions until the app goes away.
 ///
 /// # Errors
@@ -217,7 +214,14 @@ impl Server {
             .as_ref()
             .is_none_or(|(known, _)| *known != report)
         {
-            let tables = if report.source == GRIMOIRE_SOURCE {
+            let files = self.records.files(&report.source, &report.report)?;
+            let tables = if report.source == sec::SOURCE && !files.is_empty() {
+                let paths: Vec<_> = files
+                    .iter()
+                    .map(|file| full_path(&self.folders, &file.path))
+                    .collect();
+                sec::report::read(&paths)?
+            } else if report.source == sec::SOURCE {
                 let grimoire = self.grimoire()?;
                 // The name comes from outside, so it must be one of the known reports.
                 grimoire.stored(&report.company, &report.report)?;
@@ -239,15 +243,19 @@ impl Server {
     }
 
     fn stored(&self, key: &ReportKey) -> Result<Stored> {
-        if key.source == GRIMOIRE_SOURCE {
-            return self.grimoire()?.stored(&key.company, &key.report);
-        }
         let original = self
             .records
             .originals(&key.source)?
             .into_iter()
-            .find(|original| original.report == key.report)
-            .ok_or_else(|| Error::NotFound(format!("the report {}", key.report)))?;
+            .find(|original| original.report == key.report);
+        let original = match original {
+            Some(original) => original,
+            // Finance Grimoire has the other reports of this source.
+            None if key.source == sec::SOURCE => {
+                return self.grimoire()?.stored(&key.company, &key.report);
+            }
+            None => return Err(Error::NotFound(format!("the report {}", key.report))),
+        };
         Ok(Stored {
             name: original
                 .path

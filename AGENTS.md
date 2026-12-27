@@ -2,7 +2,7 @@
 
 Scriptorium collects public data from official sources, shows what is saved, missing or expected next, and records where every file came from. It is the shared source of data for all Open Grimoire projects. It is free and open source (Apache 2.0).
 
-The app shows the data that exists, runs a practice source with invented data, and gets the reports of CNBV (Mexico) with a real script. The script of the SEC (United States) is still in Finance Grimoire.
+The app shows the data that exists, runs a practice source with invented data, and gets the reports of CNBV (Mexico) and the SEC (United States) with real scripts. Finance Grimoire still has its own pipeline for the reports of the SEC since 2016, and the app never asks for those again.
 
 ## How to read this file
 
@@ -143,6 +143,7 @@ The collector also has commands of its own:
 
 - `scriptorium-collector import-cnbv <list> <first quarter>` reads a list of reports that the maintainer already has.
 - `scriptorium-collector import-sec <folder>` reads the lists of the SEC that the maintainer already has, with one folder for each SEC number, as in `~/.local/share/scriptorium/lists/sec/`. It needs the companies of Finance Grimoire. `sources/sec/lists.toml` has the corrections of these lists.
+- `scriptorium-collector names-cnbv <version>` gets the public files with the names and the order of the lines of the reports of CNBV, one request for each file, with the waits of CNBV. It never asks for a file that is here.
 - `scriptorium-collector note-refusal <source> <time> <detail>` records a refusal that happened outside the program.
 
 The data is in `~/.local/share/scriptorium/` and the configuration in `~/.config/scriptorium/`. `SCRIPTORIUM_DATA` and `SCRIPTORIUM_CONFIG` replace them. The setting `finance_grimoire` in `collector.toml` is the folder with the data of the United States, and the collector only reads it.

@@ -13,9 +13,9 @@ use crate::config::Settings;
 use crate::files::{sha256, write_new};
 use crate::folders::Folders;
 use crate::plan::{
-    Group, Job, Prepared, full_path, is_full, left_to_wait, original_path, since_rest,
+    Group, Job, Prepared, file_path, full_path, is_full, left_to_wait, original_path, since_rest,
 };
-use crate::records::{Original, Pace, Records};
+use crate::records::{File, Listing, Original, Pace, Records};
 use crate::{Error, Result};
 
 /// Longest time between two looks at the commands of the person.
@@ -35,6 +35,8 @@ pub struct Call<'a> {
     pub job: Option<&'a Job>,
     /// Requests that this step already sent for the same thing.
     pub sent: u32,
+    /// Files of the report that are already here, if a report of the source has more than one.
+    pub here: &'a [File],
 }
 
 /// The part of a run that knows one source.
@@ -59,6 +61,11 @@ pub trait Script {
     /// Fails if the file is not the report that the run wanted.
     fn check(&mut self, _job: &Job, _content: &[u8]) -> std::result::Result<(), Problem> {
         Ok(())
+    }
+
+    /// Gives the reports that the last answer listed. The records keep those that they do not know.
+    fn listed(&mut self) -> Vec<Listing> {
+        Vec::new()
     }
 
     /// Runs when a file is complete and does not have its final name yet.
@@ -268,24 +275,45 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
     /// Does all the steps of one kind, in their order.
     fn steps(&mut self, each: Each, group: &Group, job: Option<&Job>) -> Step<()> {
         let prepared = self.prepared;
+        let definition = &prepared.definition;
         let mut file = None;
+        let mut here = match job {
+            Some(job) if definition.has_folders() => {
+                self.records.files(definition.id, &job.report)?
+            }
+            _ => Vec::new(),
+        };
         for (number, step) in (0_u16..).zip(&prepared.definition.pipeline.steps) {
             if step.each != each {
                 continue;
             }
             if step.kind.is_request() {
-                let mut call = Call {
-                    step: step.kind,
-                    group,
-                    job,
-                    sent: 0,
-                };
-                while let Some(answer) = self.request(number, &call)? {
-                    call.sent += 1;
-                    if step.kind == StepKind::File {
-                        file = Some(answer);
+                let mut sent = 0;
+                loop {
+                    let call = Call {
+                        step: step.kind,
+                        group,
+                        job,
+                        sent,
+                        here: &here,
+                    };
+                    let Some((address, content)) = self.request(number, &call)? else {
+                        break;
+                    };
+                    sent += 1;
+                    match job {
+                        Some(job) if step.kind == StepKind::File && definition.has_folders() => {
+                            here.push(self.save_file(job, address, &content)?);
+                        }
+                        _ if step.kind == StepKind::File => file = Some((address, content)),
+                        _ => {}
                     }
                 }
+            } else if step.kind == StepKind::Save && definition.has_folders() {
+                let Some(job) = job else {
+                    return Err(Error::form("the pipeline")("it saves without a report").into());
+                };
+                self.complete(job, &here)?;
             } else if step.kind == StepKind::Save {
                 let (Some(job), Some((address, content))) = (job, file.take()) else {
                     return Err(Error::form("the pipeline")("it saves before it has a file").into());
@@ -343,10 +371,14 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
                 .note_answer(self.run, definition.id, self.world.now(), target, &event)?;
             self.power()?;
         }
-        match reaction.problem.take() {
-            None => Ok(Some((address, reaction.content))),
-            Some(problem) => Err(Halt::Stop(self.keep(problem, &address, &reaction))),
+        if let Some(problem) = reaction.problem.take() {
+            return Err(Halt::Stop(self.keep(problem, &address, &reaction)));
         }
+        let listed = self.script.listed();
+        if !listed.is_empty() {
+            self.records.add_new_listings(definition.id, &listed)?;
+        }
+        Ok(Some((address, reaction.content)))
     }
 
     /// Saves an answer that the script does not accept, so that a person can see it without another request.
@@ -438,11 +470,9 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
         Ok(())
     }
 
-    fn save(&mut self, job: &Job, address: String, content: &[u8]) -> Step<()> {
-        let definition = &self.prepared.definition;
-        let path = original_path(definition, job)?;
+    fn write(&mut self, path: &str, content: &[u8]) -> Step<()> {
         let (script, world) = (&mut self.script, &mut self.world);
-        write_new(&full_path(self.folders, &path), content, || {
+        write_new(&full_path(self.folders, path), content, || {
             script.naming_file();
             if world.has_power() {
                 Ok(())
@@ -450,7 +480,51 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
                 Err(Halt::NoPower)
             }
         })?;
+        self.power()
+    }
+
+    /// Saves one of the files of a report as soon as it arrives.
+    fn save_file(&mut self, job: &Job, address: String, content: &[u8]) -> Step<File> {
+        let definition = &self.prepared.definition;
+        let path = file_path(definition, job, &address)?;
+        self.write(&path, content)?;
+        let file = File {
+            path,
+            bytes: content.len() as u64,
+            checksum: sha256(content),
+            address,
+            saved: self.world.now(),
+        };
+        self.records
+            .add_file(self.run, definition.id, &job.report, &job.target, &file)?;
         self.power()?;
+        Ok(file)
+    }
+
+    /// Records a report whose files are all here. The first file is its main document.
+    fn complete(&mut self, job: &Job, files: &[File]) -> Step<()> {
+        let definition = &self.prepared.definition;
+        let main = files
+            .first()
+            .ok_or_else(|| Error::form("the pipeline")("it saves before it has a file"))?;
+        let original = Original {
+            report: job.report.clone(),
+            target: job.target.clone(),
+            path: main.path.clone(),
+            bytes: files.iter().map(|file| file.bytes).sum(),
+            checksum: main.checksum.clone(),
+            address: main.address.clone(),
+            saved: self.world.now(),
+            script: script_name(definition.id),
+        };
+        self.records.complete(self.run, definition.id, &original)?;
+        self.power()
+    }
+
+    fn save(&mut self, job: &Job, address: String, content: &[u8]) -> Step<()> {
+        let definition = &self.prepared.definition;
+        let path = original_path(definition, job)?;
+        self.write(&path, content)?;
         let original = Original {
             report: job.report.clone(),
             target: job.target.clone(),
