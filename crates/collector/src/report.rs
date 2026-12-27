@@ -1,6 +1,6 @@
 //! Turns the numbers of a saved report, and the taxonomy that orders them, into the sections and tables of the app.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use scriptorium_protocol::{Section, Statement, Table};
 
@@ -64,6 +64,7 @@ pub fn sections(
     facts.retain(|fact| fact.dimensions.is_empty() || Parts::has(&used, fact));
     let mut lines = Vec::new();
     let mut shown: HashSet<Element> = HashSet::new();
+    let mut left = used.clone();
     for part in taxonomy.parts()? {
         let (title, statement) = describe(&part);
         let section = Place {
@@ -72,7 +73,21 @@ pub fn sections(
             statement,
         };
         let inside: HashSet<&Element> = part.places.iter().map(|place| &place.element).collect();
-        section.add_parts(&mut lines, &parts, &used, &inside, taxonomy);
+        // A company divides its sales in the notes, and not in its income statement, although both have the same line.
+        let here: BTreeSet<usize> = used
+            .iter()
+            .filter(|(number, elements)| {
+                elements.iter().any(|element| inside.contains(element))
+                    && parts.axes(**number).all(|axis| inside.contains(&axis))
+            })
+            .map(|(number, _)| *number)
+            .collect();
+        for number in &here {
+            if let Some(elements) = left.get_mut(number) {
+                elements.retain(|element| !inside.contains(element));
+            }
+        }
+        section.add_parts(&mut lines, &parts, &here, taxonomy);
         for place in &part.places {
             let has_facts = known.contains(&place.element);
             // The first line only repeats the title.
@@ -90,22 +105,20 @@ pub fn sections(
             });
         }
     }
+    // Also the parts that no section has, because a number must not disappear.
+    left.retain(|_, elements| !elements.is_empty());
     let rest: Vec<&Element> = elements
         .iter()
-        .filter(|element| !shown.contains(element))
+        .filter(|element| {
+            !shown.contains(element) || left.values().any(|elements| elements.contains(element))
+        })
         .collect();
     let section = Place {
         role: OTHER,
         title: "",
         statement: None,
     };
-    section.add_parts(
-        &mut lines,
-        &parts,
-        &used,
-        &rest.iter().copied().collect(),
-        taxonomy,
-    );
+    section.add_parts(&mut lines, &parts, &left.into_keys().collect(), taxonomy);
     for element in rest {
         lines.push(Line {
             label: name(taxonomy, element),
@@ -144,22 +157,19 @@ impl Place<'_> {
         &self,
         lines: &mut Vec<Line>,
         parts: &Parts,
-        used: &BTreeMap<usize, HashSet<Element>>,
-        inside: &HashSet<&Element>,
+        here: &BTreeSet<usize>,
         taxonomy: &Taxonomy,
     ) {
-        for (&number, elements) in used {
-            if elements.iter().any(|element| inside.contains(element)) {
-                let element = Element {
-                    namespace: String::new(),
-                    tag: part_tag(number),
-                };
-                lines.push(Line {
-                    label: parts.label(number, taxonomy),
-                    heading: true,
-                    ..self.line(&element, lines.len())
-                });
-            }
+        for &number in here {
+            let element = Element {
+                namespace: String::new(),
+                tag: part_tag(number),
+            };
+            lines.push(Line {
+                label: parts.label(number, taxonomy),
+                heading: true,
+                ..self.line(&element, lines.len())
+            });
         }
     }
 }
@@ -188,6 +198,20 @@ impl Parts {
             }
         };
         format!("={}", part_tag(number))
+    }
+
+    /// Lists what a part divides the company by, for example banks and currencies.
+    fn axes(&self, number: usize) -> impl Iterator<Item = Element> {
+        self.dimensions[number].split('|').map(|dimension| {
+            let axis = dimension
+                .split_once('=')
+                .map_or(dimension, |(axis, _)| axis);
+            let (namespace, tag) = axis.split_once(':').unwrap_or(("", axis));
+            Element {
+                namespace: namespace.to_owned(),
+                tag: tag.to_owned(),
+            }
+        })
     }
 
     /// Lists the elements that each part has. The whole company always keeps its zeros.
@@ -316,8 +340,13 @@ mod tests {
             schema: String::new(),
             company: "ALFA".to_owned(),
             facts: vec![
-                raw("Debt", "a=full:OldMember", "0"),
-                raw("Debt", "a=full:PesosMember|b=Bank: One", "7"),
+                raw("Debt", "full:CoinAxis=full:OldMember", "0"),
+                raw(
+                    "Debt",
+                    "full:BankAxis=Bank: One|full:CoinAxis=full:PesosMember",
+                    "7",
+                ),
+                raw("Debt", "full:PlaceAxis=full:NorthMember", "3"),
                 raw("Debt", "", "7"),
                 raw("Assets", "", "0"),
                 raw("Note", "", "<p>Some &amp; words</p>"),
@@ -345,6 +374,8 @@ mod tests {
                 &[
                     ("full_Top", "full_Assets", 1, ""),
                     ("full_Top", "full_Debt", 2, ""),
+                    ("full_Top", "full_BankAxis", 3, ""),
+                    ("full_Top", "full_CoinAxis", 4, ""),
                 ],
             ),
             title("http://x/role-1", "Balance"),
@@ -370,11 +401,20 @@ mod tests {
             [
                 ("Activos", Some("0")),
                 ("Deuda", None),
-                ("Pesos · Bank: One", Some("7")),
+                ("Bank: One · Pesos", Some("7")),
                 ("Deuda", Some("7")),
             ]
         );
-        assert_eq!(shown(&sections[1].1), [("Note", Some("Some & words"))]);
+        // No section divides the debt by place, so its number is with the rest.
+        assert_eq!(
+            shown(&sections[1].1),
+            [
+                ("Deuda", None),
+                ("North member", Some("3")),
+                ("Deuda", Some("7")),
+                ("Note", Some("Some & words")),
+            ]
+        );
     }
 
     #[test]
@@ -391,7 +431,14 @@ mod tests {
         let labels: Vec<_> = shown(&sections[0].1).iter().map(|row| row.0).collect();
         assert_eq!(
             labels,
-            ["Debt", "Pesos member · Bank: One", "Debt", "Assets", "Note"]
+            [
+                "Debt",
+                "Bank: One · Pesos member",
+                "North member",
+                "Debt",
+                "Assets",
+                "Note"
+            ]
         );
     }
 }
