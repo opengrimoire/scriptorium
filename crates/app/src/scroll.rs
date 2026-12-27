@@ -91,6 +91,11 @@ pub struct Extent {
     pub scrolled: f32,
 }
 
+/// Says how far a view scrolled, or none before it was drawn.
+type Measure = Rc<dyn Fn() -> Option<Extent>>;
+/// Scrolls a view to a place, in pixels.
+type ScrollTo = Rc<dyn Fn(f32, &mut App)>;
+
 /// What a scrollbar moves.
 #[derive(Clone)]
 enum Area {
@@ -98,8 +103,8 @@ enum Area {
     Handle(ScrollHandle),
     /// A view that scrolls its content in steps. The scrollbar is as long as its own place.
     Steps {
-        measure: Rc<dyn Fn() -> Option<Extent>>,
-        scroll_to: Rc<dyn Fn(f32, &mut App)>,
+        measure: Measure,
+        scroll_to: ScrollTo,
     },
 }
 
