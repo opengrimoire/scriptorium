@@ -8,6 +8,7 @@ use gpui::{
 use scriptorium_protocol::{Problem, ReportKey, RunId, RunState};
 
 use crate::assets::Icon;
+use crate::choice::ChoiceView;
 use crate::client::LinkProblem;
 use crate::dashboard::DashboardView;
 use crate::frame::{frame, inside, moves_window, round_bottom_as_window, window_buttons};
@@ -15,6 +16,7 @@ use crate::language::{Language, texts};
 use crate::map::{MapEvent, MapView};
 use crate::notices::{Notice, NoticeKind};
 use crate::pipelines::PipelinesView;
+use crate::plan::PlanEvent;
 use crate::preferences::{Preferences, PreferencesEvent, change};
 use crate::report::ReportView;
 use crate::runs::{RunsEvent, RunsView};
@@ -24,7 +26,8 @@ use crate::store::{Link, Store, StoreEvent};
 use crate::theme::{Appearance, Percent, ROOT, ZOOMS, apply, font, set_text_size, theme, u};
 use crate::ui::{
     Button, Look, POPUP_EDGE, POPUP_SPACE, SMALL_CONTROL, Side, TOOLTIP_DELAY, TextStyles,
-    focus_next_inside, focus_previous_inside, help, icon, in_the_middle, popup, tooltip,
+    focus_next_inside, focus_previous_inside, help, icon, in_the_middle, large_dialog, popup,
+    tooltip,
 };
 
 actions!(
@@ -153,6 +156,23 @@ struct OpenPreferences {
     _close: Subscription,
 }
 
+/// What a large dialog shows.
+enum Content {
+    /// The data of a report.
+    Report(Entity<ReportView>),
+    /// Quarters that the person chose.
+    Choice(Entity<ChoiceView>),
+}
+
+/// The large dialog while it is open.
+struct OpenDialog {
+    content: Content,
+    focus: FocusHandle,
+    /// What had the focus before.
+    before: Option<FocusHandle>,
+    _start: Option<Subscription>,
+}
+
 /// The root of the window.
 pub struct Shell {
     store: Entity<Store>,
@@ -161,8 +181,8 @@ pub struct Shell {
     dashboard: Entity<DashboardView>,
     pipelines: Entity<PipelinesView>,
     runs: Entity<RunsView>,
-    /// The data of a report, over the view that opened it.
-    report: Option<Entity<ReportView>>,
+    /// What the person opened in a view, over it.
+    dialog: Option<OpenDialog>,
     /// The tab under the pointer.
     pointed: Option<View>,
     /// The settings, over everything.
@@ -185,12 +205,21 @@ impl Shell {
             cx.subscribe(&store, |_, _, event, cx| match event {
                 StoreEvent::Notice(notice) => notify(notice, cx),
             }),
-            cx.subscribe(&map, |this, _, event, cx| match event {
-                MapEvent::Open(key) => this.open(key.clone(), cx),
-                MapEvent::Started(run) => this.show_run(*run, cx),
+            cx.subscribe_in(&map, window, |this, _, event, window, cx| match event {
+                MapEvent::Open(key) => this.open(key.clone(), window, cx),
+                MapEvent::Choose(choice) => {
+                    let store = this.store.clone();
+                    let choice = cx.new(|cx| ChoiceView::new(store, choice.clone(), cx));
+                    this.open_choice(choice, window, cx);
+                }
             }),
-            cx.subscribe(&runs, |this, _, event, cx| match event {
-                RunsEvent::Open(key) => this.open(key.clone(), cx),
+            cx.subscribe_in(&runs, window, |this, _, event, window, cx| match event {
+                RunsEvent::Open(key) => this.open(key.clone(), window, cx),
+                RunsEvent::Continue(run, order) => {
+                    let store = this.store.clone();
+                    let choice = cx.new(|cx| ChoiceView::to_continue(store, *run, order, cx));
+                    this.open_choice(choice, window, cx);
+                }
             }),
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.apply_theme(window.appearance(), cx);
@@ -208,7 +237,7 @@ impl Shell {
             dashboard,
             pipelines,
             runs,
-            report: None,
+            dialog: None,
             pointed: None,
             preferences: None,
             places: false,
@@ -224,7 +253,7 @@ impl Shell {
     /// Goes to a view.
     pub fn go_to(&mut self, view: View, cx: &mut Context<Self>) {
         self.view = view;
-        self.report = None;
+        self.drop_dialog(cx);
         self.places = false;
         cx.notify();
     }
@@ -242,10 +271,57 @@ impl Shell {
     }
 
     /// Shows the data of a report.
-    pub fn open(&mut self, key: ReportKey, cx: &mut Context<Self>) {
+    fn open(&mut self, key: ReportKey, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.store.clone();
-        self.report = Some(cx.new(|cx| ReportView::new(store, key, cx)));
+        let report = cx.new(|cx| ReportView::new(store, key, cx));
+        self.open_dialog(Content::Report(report), None, window, cx);
+    }
+
+    fn open_choice(
+        &mut self,
+        choice: Entity<ChoiceView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let start = cx.subscribe(&choice, |this, _, event, cx| match event {
+            PlanEvent::Started(run) => {
+                this.map.update(cx, MapView::clear);
+                this.show_run(*run, cx);
+            }
+        });
+        self.open_dialog(Content::Choice(choice), Some(start), window, cx);
+    }
+
+    fn open_dialog(
+        &mut self,
+        content: Content,
+        start: Option<Subscription>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = cx.focus_handle();
+        let before = window.focused(cx);
+        window.focus(&focus, cx);
+        self.dialog = Some(OpenDialog {
+            content,
+            focus,
+            before,
+            _start: start,
+        });
         cx.notify();
+    }
+
+    fn drop_dialog(&mut self, cx: &mut Context<Self>) -> Option<OpenDialog> {
+        let dialog = self.dialog.take()?;
+        self.map.update(cx, MapView::closed);
+        cx.notify();
+        Some(dialog)
+    }
+
+    fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.drop_dialog(cx) {
+            window.focus(dialog.before.as_ref().unwrap_or(&self.focus), cx);
+        }
     }
 
     fn apply_theme(&self, system: WindowAppearance, cx: &mut Context<Self>) {
@@ -259,19 +335,21 @@ impl Shell {
         if self.places {
             return self.close_places(window, cx);
         }
-        if self.report.take().is_some() {
-            window.focus(&self.focus, cx);
-            cx.notify();
+        if let Some(dialog) = &self.dialog {
+            let went_back = match &dialog.content {
+                Content::Report(_) => false,
+                Content::Choice(choice) => {
+                    let choice = choice.clone();
+                    choice.update(cx, |choice, cx| choice.go_back(window, cx))
+                }
+            };
+            if !went_back {
+                self.close_dialog(window, cx);
+            }
             return;
         }
-        match self.view {
-            View::Map => {
-                self.map.update(cx, MapView::go_back);
-            }
-            View::Runs => {
-                self.runs.update(cx, RunsView::go_back);
-            }
-            View::Dashboard | View::Pipelines => {}
+        if self.view == View::Map {
+            self.map.update(cx, MapView::go_back);
         }
     }
 
@@ -282,7 +360,7 @@ impl Shell {
     }
 
     fn change_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
-        self.report = None;
+        self.drop_dialog(cx);
         self.store.update(cx, |store, cx| store.go_to(place, cx));
         self.close_places(window, cx);
     }
@@ -374,6 +452,7 @@ impl Render for Shell {
         window.set_rem_size(px(ROOT * cx.text_scale_factor() * zoom.factor()));
         set_text_size(text_size);
         let colors = theme(cx);
+        let dialog = self.dialog(window, cx);
         let content = div()
             .size_full()
             .flex()
@@ -426,12 +505,36 @@ impl Render for Shell {
             .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx))
             .child(frame(content, window, cx))
+            .children(dialog)
             .children(self.preferences.as_ref().map(|open| open.view.clone()))
     }
 }
 
 /// Parts of the window.
 impl Shell {
+    fn dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let dialog = self.dialog.as_ref()?;
+        let (label, content) = match &dialog.content {
+            Content::Report(report) => (texts(cx).report.into(), report.clone().into_any_element()),
+            Content::Choice(choice) => {
+                (choice.read(cx).title(cx), choice.clone().into_any_element())
+            }
+        };
+        let this = cx.entity().downgrade();
+        let close = move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+            // The window can be closed already.
+            let _ = this.update(cx, |this, cx| this.close_dialog(window, cx));
+        };
+        Some(large_dialog(
+            label,
+            &dialog.focus,
+            content,
+            close,
+            window,
+            cx,
+        ))
+    }
+
     fn content(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let store = self.store.read(cx);
         if store.catalog().is_none() {
@@ -446,9 +549,6 @@ impl Shell {
                 .child(text)
                 .into_any_element()])
             .into_any_element();
-        }
-        if let Some(report) = &self.report {
-            return report.clone().into_any_element();
         }
         match self.view {
             View::Map => self.map.clone().into_any_element(),

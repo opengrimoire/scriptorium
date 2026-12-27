@@ -12,7 +12,6 @@ use gpui::{
 use crate::assets::Icon;
 use crate::frame::{inside, round_as_window};
 use crate::language::texts;
-use crate::scroll::Scroll;
 use crate::shell::{GoToView, NextControl, NextView, PreviousControl, PreviousView};
 use crate::theme::{font, t, theme, u};
 
@@ -30,8 +29,12 @@ const MODAL: usize = 2;
 const POPUP: usize = 3;
 /// Height of a row of a table.
 pub const ROW: f32 = 28.0;
-/// Width of the panel at the side of a view.
-pub const PANEL: f32 = 336.0;
+/// Space that the close button of a large dialog needs at the right of the first line.
+pub const CLOSE_SPACE: f32 = 36.0;
+/// Usual width of a large dialog.
+const LARGE: f32 = 1280.0;
+/// The part of the height of the window that a large dialog has.
+const LARGE_PART: f32 = 0.9;
 
 /// Digits with the same width, so that the numbers of a column line up.
 pub fn same_width_digits() -> FontFeatures {
@@ -496,7 +499,7 @@ pub fn checkbox(
                     }
                 }),
         )
-        .child(label)
+        .child(div().min_w_0().child(label))
 }
 
 /// A name and its value, on one line.
@@ -567,32 +570,38 @@ pub fn focus_previous_inside(area: &FocusHandle, window: &mut Window, cx: &mut A
     window.focus(&last, cx);
 }
 
-/// Space around the content of a dialog.
-const DIALOG_EDGE: f32 = 20.0;
-
-/// A dialog over the whole window. A press outside of it closes it.
-pub fn dialog(
-    label: &'static str,
+/// A large dialog, with its close button. Its content has the title and leaves space for the button.
+pub fn large_dialog(
+    label: impl Into<SharedString>,
     focus: &FocusHandle,
     content: impl IntoElement,
-    close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    close: impl Fn(&ClickEvent, &mut Window, &mut App) + Clone + 'static,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
-    let panel = div().id("dialog").flex().flex_col().w(u(420.0)).child(
-        Scroll::new(
-            "dialog-scroll",
-            div().id("dialog-content").p(u(DIALOG_EDGE)).child(content),
+    let panel = div()
+        .id("dialog")
+        .relative()
+        .w(u(LARGE))
+        .h(inside(window).size.height * LARGE_PART)
+        .child(
+            // The same color as behind the settings.
+            div()
+                .size_full()
+                .rounded(u(11.0))
+                .overflow_hidden()
+                .bg(theme(cx).inset)
+                .child(content),
         )
-        .inset(DIALOG_EDGE)
-        .floating(),
-    );
+        .child(div().absolute().top(u(12.0)).right(u(16.0)).child(
+            Button::icon("close-dialog", Icon::Close, texts(cx).close).on_press(close.clone()),
+        ));
     modal(label, focus, panel, close, window, cx)
 }
 
 /// A panel in the middle of the window that keeps the focus inside. A press outside of it closes it.
 pub fn modal(
-    label: &'static str,
+    label: impl Into<SharedString>,
     focus: &FocusHandle,
     panel: Stateful<Div>,
     close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -616,7 +625,7 @@ pub fn modal(
                 .child(
                     panel
                         .role(Role::Dialog)
-                        .aria_label(label)
+                        .aria_label(label.into())
                         .track_focus(focus)
                         .tab_group()
                         .on_action(move |_: &NextControl, window, cx| {

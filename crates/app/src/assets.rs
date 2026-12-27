@@ -33,7 +33,6 @@ macro_rules! icons {
 
 icons! {
     Appearance = "palette.svg",
-    Back = "arrow-left.svg",
     Calendar = "calendar-clock.svg",
     Check = "check.svg",
     Checked = "shield-check.svg",

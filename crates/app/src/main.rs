@@ -5,6 +5,7 @@
 
 mod assets;
 mod cells;
+mod choice;
 mod client;
 mod copy;
 mod dashboard;

@@ -24,6 +24,18 @@ pub struct Catalog {
     pub problems: Vec<Problem>,
 }
 
+impl Catalog {
+    /// Returns a company of a source.
+    #[must_use]
+    pub fn company(&self, source: &str, id: &str) -> Option<&Company> {
+        self.regions
+            .iter()
+            .filter(|region| region.source == source)
+            .flat_map(|region| &region.companies)
+            .find(|company| company.id == id)
+    }
+}
+
 /// A problem with the stored data. The program never repairs it alone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "problem", rename_all = "snake_case")]

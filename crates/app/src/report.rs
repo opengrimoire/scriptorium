@@ -19,11 +19,11 @@ use crate::copy::{CopyError, FileCopy, plain_name};
 use crate::figures::{MISSING, Scale, currency, period, shown};
 use crate::language::{language, size, texts};
 use crate::scroll::{Scroll, Scrollbar};
-use crate::shell::Back;
 use crate::store::{Link, Store};
 use crate::theme::{theme, u};
 use crate::ui::{
-    Button, ROW, Status, TOOLTIP_DELAY, TextStyles, in_the_middle, open_page, tooltip_with_title,
+    Button, CLOSE_SPACE, ROW, Status, TOOLTIP_DELAY, TextStyles, in_the_middle, open_page,
+    tooltip_with_title,
 };
 
 /// Width of the list of sections.
@@ -197,11 +197,7 @@ impl ReportView {
             .store
             .read(cx)
             .catalog()?
-            .regions
-            .iter()
-            .filter(|region| region.source == self.key.source)
-            .flat_map(|region| &region.companies)
-            .find(|company| company.id == self.key.company)?;
+            .company(&self.key.source, &self.key.company)?;
         let report = company
             .reports
             .iter()
@@ -335,13 +331,10 @@ impl Render for ReportView {
         let colors = theme(cx);
         let texts = texts(cx);
         let Some((company, report)) = self.report(cx) else {
-            return in_the_middle([
-                back_button(cx).into_any_element(),
-                div()
-                    .text_color(colors.text_2)
-                    .child(texts.not_found)
-                    .into_any_element(),
-            ]);
+            return in_the_middle([div()
+                .text_color(colors.text_2)
+                .child(texts.not_found)
+                .into_any_element()]);
         };
         let (company, report) = (company.clone(), report.clone());
         let content = match &self.sections {
@@ -370,11 +363,6 @@ fn message(text: &'static str, cx: &App) -> impl IntoElement + use<> {
         .text_color(theme(cx).text_2)
         .child(text)
         .into_any_element()])
-}
-
-fn back_button(cx: &App) -> Button {
-    Button::icon("back", Icon::Back, texts(cx).back)
-        .on_press(|_, window, cx| window.dispatch_action(Box::new(Back), cx))
 }
 
 /// Parts of the view.
@@ -413,7 +401,7 @@ impl ReportView {
                     .flex()
                     .items_center()
                     .gap(u(8.0))
-                    .child(back_button(cx))
+                    .pr(u(CLOSE_SPACE))
                     .child(
                         div()
                             .title()

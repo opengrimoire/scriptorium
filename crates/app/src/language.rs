@@ -231,7 +231,6 @@ texts! {
     maximize: "Maximize", "Maximizar";
     restore: "Restore", "Restaurar";
     close: "Close", "Cerrar";
-    back: "Back", "Volver";
     help: "Explanation", "Explicación";
     // Settings.
     settings: "Settings", "Ajustes";
@@ -284,7 +283,7 @@ texts! {
     next: "Next", "Siguiente";
     select_available: "Select available", "Elegir disponibles";
     empty_map: "No data yet", "Aún no hay datos";
-    map_help: "Click a quarter to see its data. Drag, or hold Ctrl, to select several.", "Haz clic en un trimestre para ver sus datos. Arrastra, o mantén Ctrl, para elegir varios.";
+    map_help: "Click a quarter, or drag over several, to open them. Hold Ctrl or Shift to only select.", "Haz clic en un trimestre, o arrastra sobre varios, para abrirlos. Mantén Ctrl o Shift para solo elegir.";
     // A report.
     report: "Report", "Reporte";
     period_end: "Period end", "Fin del periodo";
