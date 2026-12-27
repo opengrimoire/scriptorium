@@ -4,7 +4,8 @@ use std::collections::HashSet;
 
 use gpui::{
     App, Bounds, Context, Div, Entity, FontWeight, Hsla, IntoElement, ParentElement, PathBuilder,
-    Pixels, Point, Render, Role, Styled, Window, canvas, div, point, prelude::*, px, relative,
+    Pixels, Point, Render, Role, ScrollHandle, Styled, Window, canvas, div, point, prelude::*, px,
+    relative,
 };
 use jiff::civil::Date;
 use scriptorium_protocol::{
@@ -13,7 +14,7 @@ use scriptorium_protocol::{
 
 use crate::assets::Icon;
 use crate::language::{REQUESTS, group, language, texts};
-use crate::scroll::Scroll;
+use crate::scroll::{Area, Scroll};
 use crate::store::Store;
 use crate::theme::{Theme, theme, u};
 use crate::ui::{
@@ -44,6 +45,7 @@ pub struct PipelinesView {
     store: Entity<Store>,
     /// The source that the person reads. Without a choice, it is the first one.
     chosen: Option<String>,
+    scroll: ScrollHandle,
 }
 
 impl PipelinesView {
@@ -52,7 +54,13 @@ impl PipelinesView {
         Self {
             store,
             chosen: None,
+            scroll: ScrollHandle::new(),
         }
+    }
+
+    /// What scrolls with the keys.
+    pub fn areas(&self) -> Vec<Area> {
+        vec![Area::Handle(self.scroll.clone())]
     }
 
     /// The choice of a source, its state and its page.
@@ -109,7 +117,9 @@ impl Render for PipelinesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = div().id("pipelines").px(u(20.0)).pt(u(12.0)).pb(u(24.0));
         let Some(catalog) = self.store.read(cx).catalog().cloned() else {
-            return Scroll::new("pipelines-scroll", view).size_full();
+            return Scroll::new("pipelines-scroll", view)
+                .track(&self.scroll)
+                .size_full();
         };
         let source = catalog
             .sources
@@ -117,7 +127,9 @@ impl Render for PipelinesView {
             .find(|source| Some(&source.id) == self.chosen.as_ref())
             .or(catalog.sources.first());
         let Some(source) = source else {
-            return Scroll::new("pipelines-scroll", view).size_full();
+            return Scroll::new("pipelines-scroll", view)
+                .track(&self.scroll)
+                .size_full();
         };
         let view = view
             .child(Self::sources(&catalog, source, cx))
@@ -131,7 +143,9 @@ impl Render for PipelinesView {
                     .child(limits(&source.pipeline, cx).flex_none().w(relative(0.36)))
                     .child(times(&catalog, source, cx).flex_1().min_w_0()),
             );
-        Scroll::new("pipelines-scroll", view).size_full()
+        Scroll::new("pipelines-scroll", view)
+            .track(&self.scroll)
+            .size_full()
     }
 }
 

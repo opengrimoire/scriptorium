@@ -7,10 +7,11 @@ use std::rc::Rc;
 use gpui::{
     Along, App, Axis, Bounds, DispatchPhase, Div, ElementId, Entity, EntityId, Hitbox,
     HitboxBehavior, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, ScrollEvent, ScrollHandle, Stateful, StyleRefinement, UniformListScrollHandle, Window,
-    canvas, div, fill, prelude::*, px,
+    Pixels, Point, ScrollEvent, ScrollHandle, Stateful, StyleRefinement, UniformListScrollHandle,
+    Window, canvas, div, fill, prelude::*, px,
 };
 
+use crate::grid::Direction;
 use crate::theme::{ROOT, theme, u};
 
 /// Width of the place where the thumb moves.
@@ -23,6 +24,8 @@ const HORIZONTAL_SIDE: f32 = 1.0;
 const SHORTEST: f32 = 24.0;
 /// A smaller distance than this comes from rounding, and needs no scrollbar.
 const LEAST: f32 = 2.0;
+/// How far a key scrolls.
+const KEY_STEP: f32 = 48.0;
 /// How much of the text color a floating thumb has.
 const FLOATING: f32 = 0.22;
 /// The same, under the pointer.
@@ -96,19 +99,40 @@ type Measure = Rc<dyn Fn() -> Option<Extent>>;
 /// Scrolls a view to a place, in pixels.
 type ScrollTo = Rc<dyn Fn(f32, &mut App)>;
 
-/// What a scrollbar moves.
+/// Something that scrolls, with its scrollbar or with the keys.
 #[derive(Clone)]
-enum Area {
+pub enum Area {
     /// An area that the interface library scrolls.
     Handle(ScrollHandle),
     /// A view that scrolls its content in steps. The scrollbar is as long as its own place.
     Steps {
+        /// The only direction that it has.
+        axis: Axis,
+        /// How far it scrolled.
         measure: Measure,
+        /// Scrolls it.
         scroll_to: ScrollTo,
     },
 }
 
 impl Area {
+    /// A list of rows with the same height.
+    pub fn of_list(handle: &UniformListScrollHandle) -> Self {
+        Self::Handle(handle.0.borrow().base_handle.clone())
+    }
+
+    fn has(&self, place: Point<Pixels>) -> bool {
+        match self {
+            Self::Handle(handle) => handle.bounds().contains(&place),
+            Self::Steps { .. } => false,
+        }
+    }
+
+    /// How far it scrolled, if it has more than what is visible.
+    fn extent_with_more(&self, axis: Axis) -> Option<Extent> {
+        self.extent(axis).filter(|extent| extent.range > LEAST)
+    }
+
     fn extent(&self, axis: Axis) -> Option<Extent> {
         match self {
             Self::Handle(handle) => Some(Extent {
@@ -116,7 +140,11 @@ impl Area {
                 range: f32::from(handle.max_offset().along(axis)),
                 scrolled: -f32::from(handle.offset().along(axis)),
             }),
-            Self::Steps { measure, .. } => measure(),
+            Self::Steps {
+                axis: only,
+                measure,
+                ..
+            } => (*only == axis).then(|| measure())?,
         }
     }
 
@@ -127,6 +155,33 @@ impl Area {
             }
             Self::Steps { scroll_to, .. } => scroll_to(scrolled, cx),
         }
+    }
+}
+
+/// Scrolls with a key: the area under the pointer, or else the first one that has more to show in that direction.
+pub fn scroll_with_key(areas: &[Area], direction: Direction, window: &Window, cx: &mut App) {
+    let (axis, sign) = match direction {
+        Direction::Up => (Axis::Vertical, -1.0),
+        Direction::Down => (Axis::Vertical, 1.0),
+        Direction::Left => (Axis::Horizontal, -1.0),
+        Direction::Right => (Axis::Horizontal, 1.0),
+    };
+    let pointer = window.mouse_position();
+    let mut found = None;
+    for area in areas {
+        let Some(extent) = area.extent_with_more(axis) else {
+            continue;
+        };
+        if area.has(pointer) {
+            found = Some((area, extent));
+            break;
+        }
+        found = found.or(Some((area, extent)));
+    }
+    if let Some((area, extent)) = found {
+        let step = KEY_STEP * (window.rem_size() / px(ROOT));
+        let scrolled = (extent.scrolled + sign * step).clamp(0.0, extent.range);
+        area.scroll_to(axis, scrolled, cx);
     }
 }
 
@@ -152,27 +207,19 @@ pub struct Scrollbar {
 impl Scrollbar {
     /// The scrollbar at the right of an area.
     pub fn new(id: impl Into<ElementId>, handle: &ScrollHandle) -> Self {
-        Self::of(id.into(), Area::Handle(handle.clone()))
+        Self::of(id, Area::Handle(handle.clone()))
     }
 
-    /// The scrollbar of a view that scrolls in steps. The view itself uses the wheel.
-    pub fn of_steps(
-        id: impl Into<ElementId>,
-        measure: impl Fn() -> Option<Extent> + 'static,
-        scroll_to: impl Fn(f32, &mut App) + 'static,
-    ) -> Self {
-        let area = Area::Steps {
-            measure: Rc::new(measure),
-            scroll_to: Rc::new(scroll_to),
+    /// The scrollbar of something that scrolls. A view that scrolls in steps uses the wheel itself.
+    pub fn of(id: impl Into<ElementId>, area: Area) -> Self {
+        let axis = match &area {
+            Area::Handle(_) => Axis::Vertical,
+            Area::Steps { axis, .. } => *axis,
         };
-        Self::of(id.into(), area)
-    }
-
-    fn of(id: ElementId, area: Area) -> Self {
         Self {
-            id,
+            id: id.into(),
             area,
-            axis: Axis::Vertical,
+            axis,
             inset: SIDE,
             outside: 0.0,
             floating: false,
@@ -181,7 +228,7 @@ impl Scrollbar {
 
     /// The scrollbar at the right of a list.
     pub fn of_list(id: impl Into<ElementId>, handle: &UniformListScrollHandle) -> Self {
-        Self::new(id, &handle.0.borrow().base_handle)
+        Self::of(id, Area::of_list(handle))
     }
 
     /// Puts it at the bottom, to scroll to the sides.

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use jiff::civil::Date;
-use scriptorium_protocol::{Catalog, CellState, Company, Quarter, Region};
+use scriptorium_protocol::{Catalog, CellState, Company, Quarter, Region, Target};
 
 /// A quarter of a company.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -179,6 +179,28 @@ impl Grid {
         self.rows
             .iter()
             .position(|row| *row == Row::Company(cell.region, cell.company))
+    }
+
+    /// Where the map has a quarter of a company.
+    pub fn cell_of(&self, catalog: &Catalog, source: &str, target: &Target) -> Option<Cell> {
+        let (region, company) =
+            catalog
+                .regions
+                .iter()
+                .enumerate()
+                .find_map(|(index, region)| {
+                    let company = region
+                        .companies
+                        .iter()
+                        .position(|company| company.id == target.company)?;
+                    (region.source == source).then_some((index, company))
+                })?;
+        let quarter = usize::try_from(target.quarter.since(self.first?)).ok()?;
+        (quarter < self.quarters).then_some(Cell {
+            region,
+            company,
+            quarter,
+        })
     }
 
     /// The next cell in a direction, also into another region when the person goes up or down.

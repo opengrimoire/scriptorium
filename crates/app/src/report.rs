@@ -18,12 +18,13 @@ use crate::cells::sample;
 use crate::copy::{CopyError, FileCopy, plain_name};
 use crate::figures::{MISSING, Scale, currency, period, shown};
 use crate::language::{language, size, texts};
-use crate::scroll::{Scroll, Scrollbar};
-use crate::store::{Link, Store};
+use crate::scroll::{Area, Scroll, Scrollbar};
+use crate::steps::{Spot, Ways, heading};
+use crate::store::{Answer, Link, Store};
 use crate::theme::{theme, u};
 use crate::ui::{
-    Button, CLOSE_SPACE, ROW, Status, TOOLTIP_DELAY, TextStyles, in_the_middle, open_page,
-    tooltip_with_title,
+    Button, CLOSE_SPACE, PATIENCE, ROW, Status, TOOLTIP_DELAY, TextStyles, in_the_middle,
+    open_page, tooltip_with_title,
 };
 
 /// Width of the list of sections.
@@ -45,10 +46,12 @@ const SHORT_CHECKSUM: usize = 12;
 
 /// Data that comes from the collector.
 enum Loaded<T> {
-    /// Nobody asked for it.
+    /// There is none.
     Nothing,
-    /// It is on its way.
-    Loading(#[allow(dead_code)] Task<()>),
+    /// It is on its way, and probably comes at once.
+    Soon,
+    /// It is on its way, and the person has to wait.
+    Waiting,
     /// It is here.
     Here(T),
     /// It did not come.
@@ -73,18 +76,55 @@ struct Shown {
     scale: Scale,
 }
 
+/// What is visible of a report. It changes as a whole, so that numbers never appear with the name of another quarter.
+struct Page {
+    key: ReportKey,
+    sections: Loaded<Rc<Vec<Section>>>,
+    /// The section of the table.
+    chosen: Option<Section>,
+    table: Loaded<Rc<Shown>>,
+}
+
+impl Page {
+    /// A page without a table.
+    fn new(key: ReportKey, sections: Loaded<Rc<Vec<Section>>>) -> Self {
+        Self {
+            key,
+            sections,
+            chosen: None,
+            table: Loaded::Nothing,
+        }
+    }
+
+    fn is_waiting(&self) -> bool {
+        matches!(self.sections, Loaded::Waiting) || matches!(self.table, Loaded::Waiting)
+    }
+
+    fn has_failed(&self) -> bool {
+        matches!(self.sections, Loaded::Failed(_)) || matches!(self.table, Loaded::Failed(_))
+    }
+}
+
 /// The view.
 pub struct ReportView {
     store: Entity<Store>,
+    /// The report that the person asked for.
     key: ReportKey,
-    sections: Loaded<Rc<Vec<Section>>>,
-    /// The section that the person reads. It stays the same in the next quarter.
-    chosen: Option<Section>,
-    table: Loaded<Rc<Shown>>,
+    /// The section that the person asked for. It stays the same in the next quarter.
+    wanted: Option<Section>,
+    /// What is visible: the last report, until the one that the person asked for is here.
+    page: Page,
+    /// The next page.
+    coming: Option<Task<()>>,
+    /// Ends when the wait for it is real.
+    patience: Option<Task<()>>,
     copying: Copying,
     rows: UniformListScrollHandle,
+    /// The next page starts at its first row, because it has another company or another section.
+    from_start: bool,
     /// The place of a table that is wider than the window.
     sides: ScrollHandle,
+    sections_scroll: ScrollHandle,
     connected: bool,
     _changes: Subscription,
 }
@@ -102,13 +142,16 @@ impl ReportView {
         let mut view = Self {
             connected: matches!(store.read(cx).link(), Link::Ready),
             store,
+            page: Page::new(key.clone(), Loaded::Soon),
             key,
-            sections: Loaded::Nothing,
-            chosen: None,
-            table: Loaded::Nothing,
+            wanted: None,
+            coming: None,
+            patience: None,
             copying: Copying::Nothing,
             rows: UniformListScrollHandle::new(),
+            from_start: true,
             sides: ScrollHandle::new(),
+            sections_scroll: ScrollHandle::new(),
             _changes: changes,
         };
         view.load(cx);
@@ -117,129 +160,123 @@ impl ReportView {
 
     /// Asks again for what the end of a connection interrupted.
     fn try_again(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.sections, Loaded::Failed(_)) {
+        if self.page.has_failed() {
             self.load(cx);
-        } else if matches!(self.table, Loaded::Failed(_)) {
-            self.load_table(cx);
         }
     }
 
+    /// Goes to another report. The last one stays visible until the new one is here.
+    pub fn go_to(&mut self, key: ReportKey, cx: &mut Context<Self>) {
+        self.from_start |= key.source != self.key.source || key.company != self.key.company;
+        self.key = key;
+        self.copying = Copying::Nothing;
+        self.load(cx);
+    }
+
+    /// Forgets what is visible, for a view that the person did not see for a while.
+    pub fn clear(&mut self) {
+        self.page = Page::new(self.key.clone(), Loaded::Soon);
+        self.patience = None;
+    }
+
+    /// The report that the person asked for.
+    pub fn spot(&self) -> Spot {
+        Spot::Report(self.key.clone())
+    }
+
+    /// What scrolls with the keys.
+    pub fn areas(&self) -> Vec<Area> {
+        vec![
+            Area::of_list(&self.rows),
+            Area::Handle(self.sides.clone()),
+            Area::Handle(self.sections_scroll.clone()),
+        ]
+    }
+
+    /// Asks for the page of the report and of the section that the person wants.
     fn load(&mut self, cx: &mut Context<Self>) {
-        self.table = Loaded::Nothing;
         let has_numbers = self
-            .report(cx)
+            .report(&self.key, cx)
             .is_some_and(|(_, report)| report.state >= ReportState::Read);
         if !has_numbers {
-            self.sections = Loaded::Nothing;
-            cx.notify();
-            return;
+            return self.show(Page::new(self.key.clone(), Loaded::Nothing), cx);
         }
-        let ask = Ask::Sections {
-            report: self.key.clone(),
+        if self.page.is_waiting() {
+            self.wait();
+        } else {
+            if matches!(self.page.sections, Loaded::Soon) {
+                self.page.key = self.key.clone();
+            }
+            if self.patience.is_none() {
+                self.patience = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(PATIENCE).await;
+                    // The view can be closed already.
+                    let _ = this.update(cx, |this, cx| {
+                        this.wait();
+                        cx.notify();
+                    });
+                }));
+            }
+        }
+        let sections = match &self.page.sections {
+            Loaded::Here(sections) if self.page.key == self.key => Some(sections.clone()),
+            _ => None,
         };
-        let answer = self.store.update(cx, |store, _| store.ask(ask));
-        self.sections = Loaded::Loading(cx.spawn(async move |this, cx| {
-            let answer = answer.await;
+        let (store, key, wanted) = (self.store.clone(), self.key.clone(), self.wanted.clone());
+        self.coming = Some(cx.spawn(async move |this, cx| {
+            let page = read_page(&store, key, sections, wanted.as_ref(), cx).await;
             // The view can be closed already.
-            let _ = this.update(cx, |this, cx| {
-                this.sections = match answer {
-                    Ok(Reply::Sections(sections)) => {
-                        let sections = Rc::new(sections.sections);
-                        this.chosen = same_section(&sections, this.chosen.as_ref()).cloned();
-                        Loaded::Here(sections)
-                    }
-                    Ok(_) => Loaded::Failed(FailureKind::Unknown),
-                    Err(failure) => Loaded::Failed(failure.kind),
-                };
-                if matches!(this.sections, Loaded::Here(_)) {
-                    this.load_table(cx);
-                }
-                cx.notify();
-            });
+            let _ = this.update(cx, |this, cx| this.show(page, cx));
         }));
         cx.notify();
     }
 
-    fn load_table(&mut self, cx: &mut Context<Self>) {
-        let Some(section) = &self.chosen else {
-            self.table = Loaded::Nothing;
-            return;
-        };
-        let ask = Ask::Table {
-            report: self.key.clone(),
-            role: section.role.clone(),
-        };
-        let answer = self.store.update(cx, |store, _| store.ask(ask));
-        self.table = Loaded::Loading(cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            // The view can be closed already.
-            let _ = this.update(cx, |this, cx| {
-                this.table = match answer {
-                    Ok(Reply::Table(table)) => {
-                        this.rows = UniformListScrollHandle::new();
-                        Loaded::Here(Rc::new(Shown {
-                            scale: Scale::of(&table),
-                            table,
-                        }))
-                    }
-                    Ok(_) => Loaded::Failed(FailureKind::Unknown),
-                    Err(failure) => Loaded::Failed(failure.kind),
-                };
-                cx.notify();
-            });
-        }));
+    /// The next page did not come at once, so the last one goes away and the view says it.
+    fn wait(&mut self) {
+        if self.page.key == self.key
+            && let Loaded::Here(sections) = &self.page.sections
+        {
+            self.page.chosen = same_section(sections, self.wanted.as_ref()).cloned();
+            self.page.table = Loaded::Waiting;
+        } else {
+            self.page = Page::new(self.key.clone(), Loaded::Waiting);
+        }
+    }
+
+    fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.from_start) {
+            self.rows = UniformListScrollHandle::new();
+        }
+        self.page = page;
+        self.coming = None;
+        self.patience = None;
         cx.notify();
     }
 
-    /// Finds the report and its company in the catalog.
-    fn report<'a>(&self, cx: &'a App) -> Option<(&'a Company, &'a Report)> {
+    /// Reads another section, from its start.
+    fn choose(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.wanted = Some(section);
+        self.from_start = true;
+        self.load(cx);
+    }
+
+    /// Finds a report and its company in the catalog.
+    fn report<'a>(&self, key: &ReportKey, cx: &'a App) -> Option<(&'a Company, &'a Report)> {
         let company = self
             .store
             .read(cx)
             .catalog()?
-            .company(&self.key.source, &self.key.company)?;
+            .company(&key.source, &key.company)?;
         let report = company
             .reports
             .iter()
-            .find(|report| report.id == self.key.report)?;
+            .find(|report| report.id == key.report)?;
         Some((company, report))
-    }
-
-    /// The report before or after this one that is also here.
-    fn neighbor(&self, later: bool, cx: &App) -> Option<ReportKey> {
-        let (company, _) = self.report(cx)?;
-        let mut here: Vec<&Report> = company
-            .reports
-            .iter()
-            .filter(|report| report.state != ReportState::Available)
-            .collect();
-        here.sort_by_key(|report| report.quarter);
-        let now = here
-            .iter()
-            .position(|report| report.id == self.key.report)?;
-        let next = if later {
-            now.checked_add(1)?
-        } else {
-            now.checked_sub(1)?
-        };
-        Some(ReportKey {
-            report: here.get(next)?.id.clone(),
-            ..self.key.clone()
-        })
-    }
-
-    /// Goes to the report before or after this one.
-    pub fn go(&mut self, later: bool, cx: &mut Context<Self>) {
-        if let Some(key) = self.neighbor(later, cx) {
-            self.key = key;
-            self.copying = Copying::Nothing;
-            self.load(cx);
-        }
     }
 
     fn save_copy(&mut self, cx: &mut Context<Self>) {
         let store = self.store.clone();
-        let key = self.key.clone();
+        let key = self.page.key.clone();
         self.copying = Copying::Saving(cx.spawn(async move |this, cx| {
             let result = copy_original(&store, key, cx).await;
             // The view can be closed already.
@@ -260,6 +297,55 @@ impl ReportView {
             });
         }));
         cx.notify();
+    }
+}
+
+/// Asks for the sections of a report, if they are not here yet, and for the table of one of them.
+async fn read_page(
+    store: &Entity<Store>,
+    key: ReportKey,
+    sections: Option<Rc<Vec<Section>>>,
+    wanted: Option<&Section>,
+    cx: &mut gpui::AsyncApp,
+) -> Page {
+    let failed = |answer: Answer| match answer {
+        Ok(_) => FailureKind::Unknown,
+        Err(failure) => failure.kind,
+    };
+    let sections = match sections {
+        Some(sections) => sections,
+        None => {
+            let ask = Ask::Sections {
+                report: key.clone(),
+            };
+            match store.update(cx, |store, _| store.ask(ask)).await {
+                Ok(Reply::Sections(sections)) => Rc::new(sections.sections),
+                answer => return Page::new(key, Loaded::Failed(failed(answer))),
+            }
+        }
+    };
+    let chosen = same_section(&sections, wanted).cloned();
+    let table = match &chosen {
+        None => Loaded::Nothing,
+        Some(section) => {
+            let ask = Ask::Table {
+                report: key.clone(),
+                role: section.role.clone(),
+            };
+            match store.update(cx, |store, _| store.ask(ask)).await {
+                Ok(Reply::Table(table)) => Loaded::Here(Rc::new(Shown {
+                    scale: Scale::of(&table),
+                    table,
+                })),
+                answer => Loaded::Failed(failed(answer)),
+            }
+        }
+    };
+    Page {
+        key,
+        sections: Loaded::Here(sections),
+        chosen,
+        table,
     }
 }
 
@@ -330,16 +416,17 @@ impl Render for ReportView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme(cx);
         let texts = texts(cx);
-        let Some((company, report)) = self.report(cx) else {
+        let Some((company, report)) = self.report(&self.page.key, cx) else {
             return in_the_middle([div()
                 .text_color(colors.text_2)
                 .child(texts.not_found)
                 .into_any_element()]);
         };
         let (company, report) = (company.clone(), report.clone());
-        let content = match &self.sections {
+        let content = match &self.page.sections {
+            Loaded::Soon => div().into_any_element(),
             Loaded::Nothing => message(texts.no_numbers, cx).into_any_element(),
-            Loaded::Loading(_) => message(texts.loading, cx).into_any_element(),
+            Loaded::Waiting => message(texts.loading, cx).into_any_element(),
             Loaded::Failed(kind) => message(texts.failure(*kind), cx).into_any_element(),
             Loaded::Here(sections) => div()
                 .flex_1()
@@ -376,8 +463,12 @@ impl ReportView {
         let colors = theme(cx);
         let texts = texts(cx);
         let language = language(cx);
-        let earlier = self.neighbor(false, cx).is_some();
-        let later = self.neighbor(true, cx).is_some();
+        let ways = self
+            .store
+            .read(cx)
+            .catalog()
+            .map(|catalog| Ways::of(&self.spot(), catalog))
+            .unwrap_or_default();
         let mut facts: Vec<String> = Vec::new();
         facts.extend(report.form.clone());
         facts.extend(
@@ -402,24 +493,12 @@ impl ReportView {
                     .items_center()
                     .gap(u(8.0))
                     .pr(u(CLOSE_SPACE))
-                    .child(
-                        div()
-                            .title()
-                            .min_w_0()
-                            .truncate()
-                            .child(SharedString::from(company.name.clone())),
-                    )
-                    .child(
-                        Button::icon("earlier", Icon::Previous, texts.earlier)
-                            .disabled(!earlier)
-                            .on_press(cx.listener(|this, _, _, cx| this.go(false, cx))),
-                    )
-                    .child(div().title().numbers().child(report.quarter.to_string()))
-                    .child(
-                        Button::icon("later", Icon::Next, texts.later)
-                            .disabled(!later)
-                            .on_press(cx.listener(|this, _, _, cx| this.go(true, cx))),
-                    )
+                    .child(heading(
+                        company.name.clone().into(),
+                        report.quarter,
+                        ways,
+                        cx,
+                    ))
                     .child(div().flex_1())
                     .children(report.address.clone().map(|address| {
                         Button::new("official", texts.official)
@@ -502,6 +581,7 @@ impl ReportView {
                 None => section.title.clone().into(),
             };
             let chosen = self
+                .page
                 .chosen
                 .as_ref()
                 .is_some_and(|chosen| chosen.role == section.role);
@@ -526,8 +606,7 @@ impl ReportView {
                 .hover(move |style| style.bg(colors.hover))
                 .focus_visible(move |style| style.border_color(colors.select))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.chosen = Some(section.clone());
-                    this.load_table(cx);
+                    this.choose(section.clone(), cx);
                 }))
                 .tooltip(move |_, cx| crate::ui::tooltip(title.clone(), cx))
                 .tooltip_show_delay(TOOLTIP_DELAY)
@@ -559,6 +638,7 @@ impl ReportView {
             })
             .children(others);
         Scroll::new("sections-scroll", list)
+            .track(&self.sections_scroll)
             .w(u(SECTIONS))
             .flex_none()
             .h_full()
@@ -569,11 +649,11 @@ impl ReportView {
     fn table(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let texts = texts(cx);
         let place = div().relative().flex_1().min_w_0().h_full();
-        let shown = match &self.table {
+        let shown = match &self.page.table {
             Loaded::Here(shown) => shown.clone(),
-            Loaded::Nothing | Loaded::Loading(_) => {
-                return place.child(message(texts.loading, cx));
-            }
+            Loaded::Soon => return place,
+            Loaded::Nothing => return place.child(message(texts.no_numbers, cx)),
+            Loaded::Waiting => return place.child(message(texts.loading, cx)),
             Loaded::Failed(kind) => return place.child(message(texts.failure(*kind), cx)),
         };
         // A table has few periods.

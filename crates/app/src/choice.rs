@@ -3,8 +3,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, Role, SharedString,
-    Styled, Subscription, UniformListScrollHandle, Window, div, prelude::*, uniform_list,
+    AnyElement, App, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, Role,
+    ScrollHandle, SharedString, Styled, Subscription, UniformListScrollHandle, Window, div,
+    prelude::*, uniform_list,
 };
 use scriptorium_protocol::{
     Catalog, CellState, Order, Quarter, Report, ReportState, RunId, ScriptState, SourceId, Target,
@@ -15,7 +16,8 @@ use crate::cells::sample;
 use crate::language::{QUARTERS, language, texts};
 use crate::map::STATES;
 use crate::plan::{PlanEvent, PlanView};
-use crate::scroll::{Scroll, Scrollbar};
+use crate::scroll::{Area, Scroll, Scrollbar};
+use crate::steps::{Spot, Ways, heading};
 use crate::store::Store;
 use crate::theme::{ROOT, theme, u};
 use crate::ui::{
@@ -103,6 +105,8 @@ pub struct ChoiceView {
     lines: Rc<Vec<Line>>,
     plan: Entity<PlanView>,
     list: UniformListScrollHandle,
+    /// The place of a plan that is longer than the window.
+    plan_scroll: ScrollHandle,
     _changes: [Subscription; 2],
 }
 
@@ -152,6 +156,7 @@ impl ChoiceView {
             lines: Rc::default(),
             plan,
             list: UniformListScrollHandle::new(),
+            plan_scroll: ScrollHandle::new(),
             _changes: changes,
         }
     }
@@ -201,6 +206,30 @@ impl ChoiceView {
         self.plan.update(cx, |plan, cx| plan.go_back(window, cx))
     }
 
+    /// The quarter, if it is only one and the person does not decide about its plan.
+    pub fn spot(&self, cx: &App) -> Option<Spot> {
+        match self.choice.targets.as_slice() {
+            [target] if !self.continues && !self.plan.read(cx).is_deciding() => {
+                Some(Spot::Quarter(self.choice.source.clone(), target.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Shows another choice, with the same decisions about the wait and the review.
+    pub fn go_to(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        self.choice = choice;
+        self.read_catalog(cx);
+    }
+
+    /// What scrolls with the keys.
+    pub fn areas(&self) -> Vec<Area> {
+        vec![
+            Area::of_list(&self.list),
+            Area::Handle(self.plan_scroll.clone()),
+        ]
+    }
+
     /// The name of what the person chose.
     pub fn title(&self, cx: &App) -> SharedString {
         if self.continues {
@@ -240,16 +269,21 @@ impl Render for ChoiceView {
                     .when(is_wide || !has_plan, |body| body.child(self.reports(cx)))
                     .when(has_plan, |body| {
                         let plan = div().id("plan").p(u(20.0)).child(self.plan.clone());
-                        body.child(Scroll::new("plan-scroll", plan).h_full().map(|plan| {
-                            if is_wide {
-                                plan.w(u(PLAN))
-                                    .flex_none()
-                                    .border_l_1()
-                                    .border_color(colors.rule)
-                            } else {
-                                plan.flex_1()
-                            }
-                        }))
+                        body.child(
+                            Scroll::new("plan-scroll", plan)
+                                .track(&self.plan_scroll)
+                                .h_full()
+                                .map(|plan| {
+                                    if is_wide {
+                                        plan.w(u(PLAN))
+                                            .flex_none()
+                                            .border_l_1()
+                                            .border_color(colors.rule)
+                                    } else {
+                                        plan.flex_1()
+                                    }
+                                }),
+                        )
                     }),
             )
     }
@@ -295,7 +329,7 @@ impl ChoiceView {
                     .items_center()
                     .h(u(CONTROL))
                     .pr(u(CLOSE_SPACE))
-                    .child(div().title().min_w_0().truncate().child(self.title(cx))),
+                    .child(self.name(cx)),
             )
             .child(
                 div()
@@ -308,6 +342,29 @@ impl ChoiceView {
                     .text_color(colors.text_2)
                     .children(states),
             )
+    }
+
+    fn name(&self, cx: &App) -> AnyElement {
+        if !self.continues
+            && let ([target], Some(line), Some(catalog)) = (
+                self.choice.targets.as_slice(),
+                self.lines.first(),
+                self.store.read(cx).catalog(),
+            )
+        {
+            // The buttons keep their place while the person decides, and do nothing.
+            let ways = self
+                .spot(cx)
+                .map(|spot| Ways::of(&spot, catalog))
+                .unwrap_or_default();
+            return heading(line.company.clone(), target.quarter, ways, cx).into_any_element();
+        }
+        div()
+            .title()
+            .min_w_0()
+            .truncate()
+            .child(self.title(cx))
+            .into_any_element()
     }
 
     fn reports(&self, cx: &App) -> impl IntoElement + use<> {

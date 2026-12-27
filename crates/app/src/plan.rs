@@ -142,6 +142,14 @@ impl PlanView {
         self.order.is_none()
     }
 
+    /// Returns true if the person decides about a start, or if it is on its way.
+    pub fn is_deciding(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Confirming { .. } | Stage::Starting { .. }
+        )
+    }
+
     /// Closes the question. Returns false if there was none.
     pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !matches!(self.stage, Stage::Confirming { .. }) {
