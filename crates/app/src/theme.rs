@@ -31,8 +31,16 @@ pub struct Theme {
     pub frame_hover: Hsla,
     /// Behind the content.
     pub surface: Hsla,
-    /// A tooltip, a menu or a dialog.
+    /// A tooltip or a menu.
     pub raised: Hsla,
+    /// A dialog.
+    pub dialog: Hsla,
+    /// Over a dialog, behind all the parts of the settings.
+    pub inset: Hsla,
+    /// A small button beside a control.
+    pub button: Hsla,
+    /// A key of a shortcut.
+    pub key: Hsla,
     /// A control of the content under the pointer.
     pub hover: Hsla,
     /// Behind a dialog.
@@ -45,6 +53,8 @@ pub struct Theme {
     pub text: Hsla,
     /// Second level of text.
     pub text_2: Hsla,
+    /// Text that explains a setting.
+    pub muted: Hsla,
     /// Third level of text.
     pub text_3: Hsla,
     /// The main action.
@@ -71,6 +81,8 @@ pub struct Theme {
 
 impl Global for Theme {}
 
+/// Opacity of what is behind a dialog, on both themes.
+const SCRIM: f32 = 0.45;
 /// Opacity of the line between parts, on both themes.
 const RULE: f32 = 0.1;
 
@@ -82,12 +94,17 @@ impl Theme {
             frame_hover: color(0xE0_E0_E5),
             surface: color(0xFF_FF_FF),
             raised: color(0xFF_FF_FF),
+            dialog: color(0xFF_FF_FF),
+            inset: color(0xF4_F4_F7).opacity(0.4),
+            button: color(0xE2_E2_E7),
+            key: color(0xF4_F4_F7),
             hover: color(0xE8_E8_ED),
-            scrim: color(0x17_17_1F).opacity(0.35),
+            scrim: color(0x00_00_00).opacity(SCRIM),
             rule: color(0x00_00_14).opacity(RULE),
             rule_strong: color(0x82_82_8E),
             text: color(0x17_17_1F),
             text_2: color(0x52_52_5C),
+            muted: color(0x6F_6F_7A),
             text_3: color(0x67_67_72),
             accent: color(0x40_40_48),
             on_accent: color(0xF4_F4_F7),
@@ -109,12 +126,17 @@ impl Theme {
             frame_hover: color(0x2A_2B_2F),
             surface: color(0x1F_20_23),
             raised: color(0x35_36_38),
+            dialog: color(0x2E_2F_31),
+            inset: color(0x00_00_00).opacity(0.2),
+            button: color(0x33_34_36),
+            key: color(0x27_28_2A),
             hover: color(0x3B_3B_3F),
-            scrim: color(0x00_00_00).opacity(0.55),
+            scrim: color(0x00_00_00).opacity(SCRIM),
             rule: color(0xFF_FF_FF).opacity(RULE),
             rule_strong: color(0x86_86_92),
             text: color(0xEC_EC_F2),
             text_2: color(0xC2_C2_CC),
+            muted: color(0x9C_9C_A8),
             text_3: color(0xA8_A8_B4),
             accent: color(0xEC_EC_F2),
             on_accent: color(0x27_28_2A),

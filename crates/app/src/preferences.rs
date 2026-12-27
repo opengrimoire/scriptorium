@@ -17,7 +17,7 @@ use crate::theme::{
     self, Appearance, Percent, ROOT, TEXT_SIZES, TYPEFACES, Typeface, ZOOMS, apply_font, theme, u,
 };
 use crate::ui::{
-    Button, Look, SMALL_CONTROL, TOOLTIP_DELAY, TextStyles, icon, keys, modal, popup, tooltip,
+    Button, Look, SMALL_CONTROL, TOOLTIP_DELAY, TextStyles, icon, modal, popup, tooltip,
 };
 
 /// Width of the settings.
@@ -351,10 +351,17 @@ impl Render for Preferences {
             .w(u(WIDTH))
             .h(space.height * HEIGHT)
             .flex()
-            .overflow_hidden()
             .body()
-            .child(self.sections(wide, cx))
-            .child(self.content(window, cx));
+            .child(
+                // One color behind the sections and the content.
+                div()
+                    .flex()
+                    .size_full()
+                    .rounded(u(11.0))
+                    .bg(theme(cx).inset)
+                    .child(self.sections(wide, cx))
+                    .child(self.content(window, cx)),
+            );
         modal(
             texts(cx).settings,
             &self.focus,
@@ -372,7 +379,7 @@ impl Preferences {
         let colors = theme(cx);
         let texts = texts(cx);
         let close = Button::icon("close-settings", Icon::Close, texts.close)
-            .look(Look::Frame)
+            .look(Look::Small)
             .on_press(cx.listener(|_, _, _, cx| cx.emit(PreferencesEvent::Close)));
         div()
             .flex()
@@ -383,8 +390,6 @@ impl Preferences {
             .h_full()
             .px(u(if wide { 12.0 } else { 9.0 }))
             .py(u(16.0))
-            .rounded_l(u(11.0))
-            .bg(colors.frame)
             .child(
                 div()
                     .flex()
@@ -392,7 +397,7 @@ impl Preferences {
                     .gap(u(10.0))
                     .when(wide, |row| {
                         row.pl(u(12.0))
-                            .text_color(colors.text_2)
+                            .text_color(colors.muted)
                             .child(icon(Icon::Settings).size(u(15.0)))
                             .child(
                                 div()
@@ -418,7 +423,8 @@ impl Preferences {
                     .min_h(u(30.0))
                     .px(u(if wide { 12.0 } else { 7.0 }))
                     .rounded(u(6.0))
-                    .bg(colors.frame_hover)
+                    .bg(colors.hover)
+                    .font_weight(FontWeight::MEDIUM)
                     .child(icon(Icon::Appearance).size(u(15.0)))
                     .when(wide, |row| {
                         row.child(div().min_w_0().truncate().child(texts.appearance))
@@ -443,13 +449,13 @@ impl Preferences {
                     .flex()
                     .flex_none()
                     .flex_col()
-                    .gap(u(8.0))
+                    .gap(u(15.0))
                     .when_some(name, |part, name| {
                         part.when(index > 0, |part| {
-                            part.mt(u(16.0))
-                                .pt(u(24.0))
+                            part.mt(u(11.5))
+                                .pt(u(22.5))
                                 .border_t_1()
-                                .border_color(colors.rule)
+                                .border_color(colors.rule.opacity(0.5))
                         })
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
                     })
@@ -461,7 +467,7 @@ impl Preferences {
             .flex()
             .flex_1()
             .flex_col()
-            .gap(u(8.0))
+            .gap(u(11.0))
             .min_w_0()
             .h_full()
             .p(u(if is_wide(window) { 32.0 } else { 16.0 }))
@@ -476,16 +482,23 @@ impl Preferences {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let texts = texts(cx);
-        let (name, shortcuts): (_, &[&[&'static str]]) = match field {
-            Field::Theme => (texts.app_theme, &[&[MAIN_KEY, "Shift", "L"]]),
+        let (colors, texts) = (theme(cx), texts(cx));
+        let (name, help) = match field {
+            Field::Theme => (
+                texts.app_theme,
+                self.shortcuts(texts.shortcut, &[&[MAIN_KEY, "Shift", "L"]], cx),
+            ),
             Field::Zoom => (
                 texts.app_zoom,
-                &[&[MAIN_KEY, "+"], &[MAIN_KEY, "-"], &[MAIN_KEY, "0"]],
+                self.shortcuts(
+                    texts.shortcuts,
+                    &[&[MAIN_KEY, "+"], &[MAIN_KEY, "-"], &[MAIN_KEY, "0"]],
+                    cx,
+                ),
             ),
-            Field::Font => (texts.font, &[]),
-            Field::TextSize => (texts.text_size, &[]),
-            Field::Language => (texts.app_language, &[]),
+            Field::Font => (texts.font, div().note().child(texts.font_help)),
+            Field::TextSize => (texts.text_size, div().note().child(texts.text_size_help)),
+            Field::Language => (texts.language, div().note().child(texts.language_help)),
         };
         let usual = self.is_usual(field, cx);
         let wide = is_wide(window);
@@ -506,17 +519,9 @@ impl Preferences {
                     .flex()
                     .flex_col()
                     .min_w_0()
-                    .gap(u(4.0))
+                    .gap(u(2.0))
                     .child(name)
-                    .when(!shortcuts.is_empty(), |label| {
-                        label.child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap(u(10.0))
-                                .children(shortcuts.iter().map(|shortcut| keys(shortcut, cx))),
-                        )
-                    }),
+                    .child(help.text_color(colors.muted)),
             )
             .child(
                 div()
@@ -526,13 +531,55 @@ impl Preferences {
                     .child(self.control(field, name, window, cx))
                     .child(
                         Button::icon(("reset", field as usize), Icon::Reset, texts.reset)
-                            .look(Look::Frame)
+                            .look(Look::Beside)
                             .disabled(usual)
                             .on_press(cx.listener(move |this, _, window, cx| {
                                 this.reset(field, window, cx);
                             })),
                     ),
             )
+    }
+
+    /// The shortcuts of a setting, with the keys in boxes.
+    fn shortcuts(&self, label: &'static str, shortcuts: &[&[&'static str]], cx: &App) -> gpui::Div {
+        let colors = theme(cx);
+        let font = Typeface::Mono.find(&self.fonts);
+        let key = |name: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .min_w(u(16.0))
+                .h(u(16.0))
+                .px(u(4.0))
+                .rounded(u(4.0))
+                .border_1()
+                .border_color(colors.rule)
+                .bg(colors.key)
+                .text_color(colors.text)
+                .shadow_xs()
+                .when_some(font, |key, font| key.font_family(font))
+                .child(name)
+        };
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(u(15.0))
+            .gap_y(u(4.0))
+            .small()
+            .children(shortcuts.iter().enumerate().map(|(index, shortcut)| {
+                let mut keys = div().flex().items_center().gap(u(2.0));
+                if index == 0 {
+                    keys = keys.child(div().mr(u(4.0)).child(label));
+                }
+                for (index, name) in shortcut.iter().enumerate() {
+                    keys = keys
+                        .when(index > 0, |keys| keys.child("+"))
+                        .child(key(name));
+                }
+                keys
+            }))
     }
 
     fn control(
@@ -583,15 +630,21 @@ impl Preferences {
                     .px(u(10.0))
                     .rounded(u(6.0))
                     .border_1()
-                    .border_color(colors.rule_strong)
+                    .border_color(colors.rule)
                     .note()
+                    .font_weight(FontWeight::MEDIUM)
                     .hover(move |style| style.bg(colors.hover))
                     .focus_visible(move |style| style.border_color(colors.select))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_menu(field, window, cx);
                     }))
                     .child(div().flex_1().min_w_0().truncate().child(label))
-                    .child(icon(Icon::Down).size(u(13.0)).text_color(colors.text_2)),
+                    .child(
+                        icon(Icon::Down)
+                            .turned(active.is_some())
+                            .size(u(13.0))
+                            .text_color(colors.muted),
+                    ),
             )
             .children(menu)
     }
@@ -674,7 +727,7 @@ fn line(
         .when_some(choice.notice, |line, notice| {
             line.aria_description(notice)
                 .cursor_not_allowed()
-                .text_color(colors.text_3)
+                .text_color(colors.muted)
                 .opacity(0.6)
                 .tooltip(move |_, cx| tooltip(notice, cx))
                 .tooltip_show_delay(TOOLTIP_DELAY)
@@ -691,7 +744,7 @@ fn line(
             line.child(
                 div()
                     .flex_none()
-                    .text_color(colors.text_3)
+                    .text_color(colors.muted)
                     .child(choice.own_name),
             )
         })

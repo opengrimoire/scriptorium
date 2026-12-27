@@ -244,14 +244,18 @@ texts! {
     zoom: "Zoom", "Zoom";
     app_zoom: "App zoom", "Zoom de la app";
     text: "Text", "Texto";
-    font: "Font", "Fuente";
+    font: "Font family", "Fuente";
+    font_help: "Resolves through system or installed fonts", "Usa fuentes del sistema o instaladas";
     serif: "Serif", "Con serifas";
     mono: "Monospace", "Monoespaciada";
     text_size: "Text size", "Tamaño del texto";
+    text_size_help: "Multiplies the base text size across the app", "Multiplica el tamaño base del texto en la app";
     language: "Language", "Idioma";
-    app_language: "App language", "Idioma de la app";
+    language_help: "Choose the app language.", "Elige el idioma de la aplicación.";
     system_language: "System language", "Idioma del sistema";
     reset: "Reset", "Restablecer";
+    shortcut: "Shortcut:", "Atajo:";
+    shortcuts: "Shortcuts:", "Atajos:";
     // Places and connection.
     here: "This computer", "Este equipo";
     practice: "Practice", "Práctica";

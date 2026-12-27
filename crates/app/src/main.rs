@@ -38,8 +38,8 @@ use gpui::{
 use crate::assets::{Assets, load_fonts};
 use crate::settings::{Place, Settings, SettingsFile};
 use crate::shell::{
-    Back, NextControl, OpenSettings, PreviousControl, Quit, Shell, ToggleTheme, ZoomIn, ZoomOut,
-    ZoomReset, apply_language, run_of_tag,
+    Back, GoToView, LAST_VIEW, NextControl, NextView, OpenSettings, PreviousControl, PreviousView,
+    Quit, Shell, ToggleTheme, ZoomIn, ZoomOut, ZoomReset, apply_language, run_of_tag,
 };
 use crate::store::Store;
 
@@ -61,9 +61,14 @@ macro_rules! main_key {
     };
 }
 
+/// The keys of the views, by position.
+const VIEW_KEYS: [&str; LAST_VIEW] = [
+    "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
+];
+
 /// The keys of the app.
-fn keys() -> [KeyBinding; 11] {
-    [
+fn keys() -> Vec<KeyBinding> {
+    let mut keys = vec![
         KeyBinding::new("escape", Back, None),
         KeyBinding::new("tab", NextControl, None),
         KeyBinding::new("shift-tab", PreviousControl, None),
@@ -75,7 +80,17 @@ fn keys() -> [KeyBinding; 11] {
         KeyBinding::new(main_key!("-"), ZoomOut, None),
         KeyBinding::new(main_key!("0"), ZoomReset, None),
         KeyBinding::new(main_key!("q"), Quit, None),
-    ]
+        KeyBinding::new("ctrl-tab", NextView, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousView, None),
+        KeyBinding::new("ctrl-pagedown", NextView, None),
+        KeyBinding::new("ctrl-pageup", PreviousView, None),
+    ];
+    keys.extend(
+        (1..)
+            .zip(VIEW_KEYS)
+            .map(|(position, key)| KeyBinding::new(key, GoToView(position), None)),
+    );
+    keys
 }
 
 const USAGE: &str = "Usage: scriptorium [--host <name>] [--here] [--practice]

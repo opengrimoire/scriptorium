@@ -5,14 +5,14 @@ use std::time::Duration;
 use gpui::{
     Anchor, AnyElement, AnyView, App, ClickEvent, Context, Div, ElementId, FocusHandle,
     FontFeatures, FontWeight, IntoElement, ParentElement, Render, RenderOnce, Role, SharedString,
-    Stateful, StyleRefinement, Toggled, Window, anchored, deferred, div, point, prelude::*, px,
-    svg,
+    Stateful, StyleRefinement, Toggled, Transformation, Window, anchored, deferred, div,
+    percentage, point, prelude::*, px, svg,
 };
 
 use crate::assets::Icon;
 use crate::frame::{inside, round_as_window};
 use crate::language::texts;
-use crate::shell::{NextControl, PreviousControl};
+use crate::shell::{GoToView, NextControl, NextView, PreviousControl, PreviousView};
 use crate::theme::{font, t, theme, u};
 
 /// Time before a tooltip appears.
@@ -63,6 +63,11 @@ pub trait TextStyles: Styled + Sized {
         self.text_size(t(12.5)).line_height(t(16.0))
     }
 
+    /// The smallest text, for the keys of a shortcut.
+    fn small(self) -> Self {
+        self.text_size(t(10.67)).line_height(t(14.0))
+    }
+
     /// Text for columns of numbers.
     fn numbers(self) -> Self {
         self.font_features(same_width_digits())
@@ -75,6 +80,7 @@ impl<T: Styled> TextStyles for T {}
 #[derive(IntoElement)]
 pub struct IconView {
     icon: Icon,
+    turned: bool,
     style: StyleRefinement,
 }
 
@@ -82,10 +88,19 @@ pub struct IconView {
 pub fn icon(icon: Icon) -> IconView {
     IconView {
         icon,
+        turned: false,
         style: StyleRefinement::default(),
     }
     .size(u(16.0))
     .flex_none()
+}
+
+impl IconView {
+    /// Turns it upside down, as the arrow of an open menu.
+    pub fn turned(mut self, turned: bool) -> Self {
+        self.turned = turned;
+        self
+    }
 }
 
 impl Styled for IconView {
@@ -100,6 +115,9 @@ impl RenderOnce for IconView {
         let color = self.style.text.color.unwrap_or(window.text_style().color);
         let mut drawing = svg().path(self.icon.path());
         *drawing.style() = self.style;
+        if self.turned {
+            drawing = drawing.with_transformation(Transformation::rotate(percentage(0.5)));
+        }
         drawing.text_color(color)
     }
 }
@@ -111,6 +129,10 @@ pub enum Look {
     Main,
     /// Another action.
     Quiet,
+    /// An action in the settings, which is smaller. It has no tooltip.
+    Small,
+    /// A small action beside a control, with an edge. It has no tooltip.
+    Beside,
     /// An action on the title bar, which is smaller.
     Frame,
 }
@@ -204,14 +226,16 @@ impl RenderOnce for Button {
         let selected = open || self.selected == Some(true);
         let hover = match self.look {
             Look::Frame => colors.frame_hover,
-            Look::Quiet => colors.hover,
+            Look::Quiet | Look::Small | Look::Beside => colors.hover,
             Look::Main => colors.accent.opacity(0.88),
         };
         let (size, picture_size) = match self.look {
-            Look::Frame => (SMALL_CONTROL, 14.0),
+            Look::Frame | Look::Small => (SMALL_CONTROL, 14.0),
+            Look::Beside => (SMALL_CONTROL, 12.0),
             Look::Main | Look::Quiet => (CONTROL, 16.0),
         };
         let label = self.label.clone();
+        let has_tooltip = !matches!(self.look, Look::Small | Look::Beside);
         div()
             .id(self.id)
             .role(Role::Button)
@@ -247,13 +271,18 @@ impl RenderOnce for Button {
                 Look::Quiet if !self.only_icon && self.selected.is_none() => button
                     .border_color(colors.rule_strong)
                     .text_color(colors.text),
+                Look::Beside => button
+                    .border_color(colors.rule)
+                    .bg(colors.button)
+                    .text_color(colors.text),
+                Look::Small => button.text_color(colors.muted),
                 Look::Quiet | Look::Frame => {
                     button.text_color(if selected { colors.text } else { colors.text_2 })
                 }
             })
             .when(selected, |button| button.bg(hover))
             .when(self.disabled, |button| {
-                button.opacity(0.45).cursor_not_allowed()
+                button.opacity(0.4).cursor_not_allowed()
             })
             .when(!self.disabled, |button| {
                 button
@@ -269,7 +298,7 @@ impl RenderOnce for Button {
             })
             .children(self.icon.map(|picture| icon(picture).size(u(picture_size))))
             .when(!self.only_icon, |button| button.child(self.label))
-            .when(self.only_icon && !open, |button| {
+            .when(self.only_icon && !open && has_tooltip, |button| {
                 button
                     .tooltip(move |_, cx| tooltip(label.clone(), cx))
                     .tooltip_show_delay(TOOLTIP_DELAY)
@@ -527,6 +556,10 @@ pub fn modal(
                         .on_action(move |_: &NextControl, window, cx| {
                             focus_next_inside(&next, window, cx);
                         })
+                        // The view behind a dialog does not change.
+                        .on_action(|_: &GoToView, _, _| {})
+                        .on_action(|_: &NextView, _, _| {})
+                        .on_action(|_: &PreviousView, _, _| {})
                         .on_action(move |_: &PreviousControl, window, cx| {
                             focus_previous_inside(&previous, window, cx);
                         })
@@ -535,7 +568,7 @@ pub fn modal(
                         .rounded(u(12.0))
                         .border_1()
                         .border_color(colors.rule)
-                        .bg(colors.raised)
+                        .bg(colors.dialog)
                         .text_color(colors.text)
                         .shadow_lg()
                         // A press inside does not close it.
@@ -598,36 +631,6 @@ pub fn popup(
             )
             .with_priority(POPUP + 1),
         )
-}
-
-/// The keys of a shortcut, such as `Ctrl` and `,`.
-pub fn keys(keys: &[&'static str], cx: &App) -> Div {
-    let colors = theme(cx);
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(u(3.0))
-        .note()
-        .text_color(colors.text_3)
-        .children(keys.iter().enumerate().map(|(index, key)| {
-            div()
-                .flex()
-                .items_center()
-                .gap(u(3.0))
-                .when(index > 0, |part| part.child("+"))
-                .child(
-                    div()
-                        .flex()
-                        .justify_center()
-                        .min_w(u(18.0))
-                        .px(u(4.0))
-                        .rounded(u(4.0))
-                        .border_1()
-                        .border_color(colors.rule)
-                        .child(*key),
-                )
-        }))
 }
 
 /// A problem in a sentence.

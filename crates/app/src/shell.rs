@@ -1,9 +1,9 @@
 //! The window: the title bar, the views and the notifications.
 
 use gpui::{
-    App, Context, Entity, FocusHandle, FontWeight, IntoElement, ParentElement, Render, Role,
-    SharedString, Stateful, Styled, Subscription, SystemNotification, Window, WindowAppearance,
-    actions, div, prelude::*, px,
+    Action, App, Context, Entity, FocusHandle, FontWeight, IntoElement, ParentElement, Render,
+    Role, SharedString, Stateful, Styled, Subscription, SystemNotification, Window,
+    WindowAppearance, actions, div, prelude::*, px,
 };
 use scriptorium_protocol::{Problem, ReportKey, RunId, RunState};
 
@@ -35,6 +35,10 @@ actions!(
         NextControl,
         /// Goes to the control before.
         PreviousControl,
+        /// Goes to the next view, and from the last one to the first.
+        NextView,
+        /// Goes to the view before, and from the first one to the last.
+        PreviousView,
         /// Changes between the light and the dark theme.
         ToggleTheme,
         /// Opens the settings, or closes them.
@@ -49,6 +53,14 @@ actions!(
         Quit,
     ]
 );
+
+/// Goes to the view at a position, which starts at 1. [`LAST_VIEW`] is always the last one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Action)]
+#[action(namespace = scriptorium, no_json)]
+pub struct GoToView(pub usize);
+
+/// Position that means the last view, however many there are.
+pub const LAST_VIEW: usize = 9;
 
 /// How much of the title bar has space in the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -99,6 +111,19 @@ pub enum View {
 const VIEWS: [View; 4] = [View::Map, View::Dashboard, View::Pipelines, View::Runs];
 
 impl View {
+    /// The view at a position, which starts at 1.
+    fn at(position: usize) -> Option<Self> {
+        if position == LAST_VIEW {
+            return VIEWS.last().copied();
+        }
+        VIEWS.get(position.checked_sub(1)?).copied()
+    }
+
+    /// The view some places after this one. After the last one comes the first.
+    fn after(self, places: usize) -> Self {
+        VIEWS[(self as usize + places) % VIEWS.len()]
+    }
+
     fn icon(self) -> Icon {
         match self {
             Self::Map => Icon::Map,
@@ -201,6 +226,12 @@ impl Shell {
         self.report = None;
         self.places = false;
         cx.notify();
+    }
+
+    /// Goes to a view with the keyboard. The control that had the focus is not in the new view.
+    fn go_with_keys(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.go_to(view, cx);
     }
 
     /// Shows a run.
@@ -379,6 +410,17 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &ZoomReset, window, cx| {
                 this.zoom(|_| Percent::default(), window, cx);
+            }))
+            .on_action(cx.listener(|this, go: &GoToView, window, cx| {
+                if let Some(view) = View::at(go.0) {
+                    this.go_with_keys(view, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextView, window, cx| {
+                this.go_with_keys(this.view.after(1), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousView, window, cx| {
+                this.go_with_keys(this.view.after(VIEWS.len() - 1), window, cx);
             }))
             .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx))
@@ -779,6 +821,7 @@ fn tab(
     cx: &App,
 ) -> Stateful<gpui::Div> {
     let colors = theme(cx);
+    let hint = SharedString::from(format!("{name} (Alt+{})", view as usize + 1));
     div()
         .id(("view", view as usize))
         .role(Role::Tab)
@@ -819,10 +862,8 @@ fn tab(
         .when(space > Space::Icons, |tab| {
             tab.child(div().flex_1().min_w_0().truncate().child(name))
         })
-        .when(space < Space::Full, |tab| {
-            tab.tooltip(move |_, cx| tooltip(name, cx))
-                .tooltip_show_delay(TOOLTIP_DELAY)
-        })
+        .tooltip(move |_, cx| tooltip(hint.clone(), cx))
+        .tooltip_show_delay(TOOLTIP_DELAY)
 }
 
 /// A line of the data panel, with the state of the connection under the name.
@@ -877,6 +918,22 @@ mod tests {
             spaces,
             [Space::Least, Space::Icons, Space::Short, Space::Full]
         );
+    }
+
+    #[test]
+    fn a_position_leads_to_its_view() {
+        assert_eq!(View::at(1), Some(View::Map));
+        assert_eq!(View::at(4), Some(View::Runs));
+        assert_eq!(View::at(5), None);
+        assert_eq!(View::at(LAST_VIEW), Some(View::Runs));
+        assert_eq!(View::at(0), None);
+    }
+
+    #[test]
+    fn the_views_go_around() {
+        assert_eq!(View::Map.after(1), View::Dashboard);
+        assert_eq!(View::Runs.after(1), View::Map);
+        assert_eq!(View::Map.after(VIEWS.len() - 1), View::Runs);
     }
 
     #[test]
