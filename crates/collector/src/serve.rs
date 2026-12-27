@@ -225,8 +225,12 @@ impl Server {
                 let grimoire = self.grimoire()?;
                 // The name comes from outside, so it must be one of the known reports.
                 grimoire.stored(&report.company, &report.report)?;
-                let (facts, lines) = grimoire.rows(&report.report)?;
-                numbers::read_report(&facts, &lines)?
+                match grimoire.rows(&report.report) {
+                    Ok((facts, lines)) => numbers::read_report(&facts, &lines)?,
+                    // The filing is here, but nothing was extracted from it.
+                    Err(Error::NotFound(_)) => Vec::new(),
+                    Err(error) => return Err(error),
+                }
             } else if report.source == cnbv::SOURCE {
                 let path = self.stored(&report)?.path;
                 let content = fs::read(&path).map_err(Error::at(&path))?;

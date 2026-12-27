@@ -13,6 +13,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use scriptorium_protocol::{Quarter, StepKind, StopReason};
 
+use self::names::List;
 use crate::definitions::Definition;
 use crate::engine::{Call, Problem, Reaction, Script};
 use crate::html::{decode, fields, tags, words};
@@ -68,6 +69,7 @@ pub struct CnbvScript {
     origin: String,
     program: String,
     client: Option<Client>,
+    names: List,
     /// The companies, by ticker. A ticker that is there twice has none.
     issuers: HashMap<String, Option<Issuer>>,
     /// Fields of the last page with the search.
@@ -93,6 +95,7 @@ impl CnbvScript {
                 .clone()
                 .ok_or_else(|| Error::form("the source")("it does not name the program"))?,
             client: None,
+            names: List::tracked()?,
             issuers: HashMap::new(),
             search: Fields::default(),
             link: None,
@@ -316,20 +319,23 @@ impl Script for CnbvScript {
         }
     }
 
-    fn check(&mut self, job: &Job, content: &[u8]) -> std::result::Result<(), Problem> {
-        let detail = match Instance::from_zip(content).map(|report| quarter(&report)) {
-            Ok(Ok(quarter)) if quarter == job.target.quarter => return Ok(()),
-            Ok(Ok(quarter)) => format!(
-                "the report {} is of {quarter} and not of {}. The file stays",
-                job.report, job.target.quarter
-            ),
-            Ok(Err(detail)) => format!("{detail}. The file stays"),
-            Err(error) => format!("{error}. The file stays"),
-        };
-        Err(Problem {
+    fn check(&mut self, job: &Job, content: &[u8]) -> std::result::Result<Option<String>, Problem> {
+        let problem = |detail: String| Problem {
             reason: StopReason::Unexpected,
-            detail,
-        })
+            detail: format!("{detail}. The file stays"),
+        };
+        let report = Instance::from_zip(content).map_err(|error| problem(error.to_string()))?;
+        if let Some(kind) = self.names.other_document(&report.schema) {
+            return Ok(Some(kind.to_owned()));
+        }
+        let found = quarter(&report).map_err(problem)?;
+        if found != job.target.quarter {
+            return Err(problem(format!(
+                "the report {} is of {found} and not of {}",
+                job.report, job.target.quarter
+            )));
+        }
+        Ok(None)
     }
 }
 

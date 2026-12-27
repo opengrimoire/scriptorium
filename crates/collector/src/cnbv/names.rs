@@ -33,6 +33,8 @@ pub struct List {
     pub language: String,
     /// The main statements, by the last part of the role of their section.
     pub statements: HashMap<String, Statement>,
+    /// What a document that is not a report is, by the start of the name of its taxonomy.
+    other_documents: HashMap<String, String>,
     versions: Vec<Version>,
 }
 
@@ -92,6 +94,19 @@ impl List {
             return Ok(Some(taxonomy));
         }
         Ok(None)
+    }
+
+    /// Returns what a document is, if the address of its schema says that it is not a report.
+    #[must_use]
+    pub fn other_document(&self, schema: &str) -> Option<&str> {
+        self.other_documents
+            .iter()
+            .find(|(start, _)| {
+                schema
+                    .split('/')
+                    .any(|part| part.starts_with(start.as_str()))
+            })
+            .map(|(_, kind)| kind.as_str())
     }
 
     fn version(&self, id: &str) -> Result<&Version> {
@@ -302,6 +317,7 @@ pub(super) mod tests {
             site: format!("{site}/taxonomy/"),
             language: "es".to_owned(),
             statements: HashMap::new(),
+            other_documents: HashMap::new(),
             versions: vec![Version {
                 id: "v1".to_owned(),
                 files: files

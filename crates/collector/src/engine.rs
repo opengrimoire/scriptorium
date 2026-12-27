@@ -54,13 +54,18 @@ pub trait Script {
     /// Sends one request to that address, and checks its answer.
     fn ask(&mut self, call: &Call<'_>, address: &str) -> Reaction;
 
-    /// Looks inside a file that is already saved. A problem stops the run, and the file stays.
+    /// Looks inside a file that is already saved, and returns what it is if it is a known document that is not a
+    /// report. Then the run goes on. A problem stops the run. The file always stays.
     ///
     /// # Errors
     ///
     /// Fails if the file is not the report that the run wanted.
-    fn check(&mut self, _job: &Job, _content: &[u8]) -> std::result::Result<(), Problem> {
-        Ok(())
+    fn check(
+        &mut self,
+        _job: &Job,
+        _content: &[u8],
+    ) -> std::result::Result<Option<String>, Problem> {
+        Ok(None)
     }
 
     /// Gives the reports that the last answer listed. The records keep those that they do not know.
@@ -328,7 +333,9 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
                     return Err(Error::form("the pipeline")("it saves before it has a file").into());
                 };
                 self.save(job, address, &content)?;
-                self.script.check(job, &content).map_err(Halt::Stop)?;
+                if let Some(kind) = self.script.check(job, &content).map_err(Halt::Stop)? {
+                    return self.skip(job, kind);
+                }
             }
         }
         Ok(())
@@ -384,16 +391,22 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
             return Err(Halt::Stop(self.keep(problem, &address, &reaction)));
         }
         if let (Some(kind), Some(job)) = (reaction.other.take(), call.job) {
-            self.records
-                .add_other(self.run, definition.id, job, kind, self.world.now())?;
-            self.power()?;
-            return Err(Halt::Skip);
+            return self.skip(job, kind);
         }
         let listed = self.script.listed();
         if !listed.is_empty() {
             self.records.add_new_listings(definition.id, &listed)?;
         }
         Ok(Some((address, reaction.content)))
+    }
+
+    /// Records that a document is not a report, and ends its steps.
+    fn skip<T>(&mut self, job: &Job, kind: String) -> Step<T> {
+        let source = self.prepared.definition.id;
+        self.records
+            .add_other(self.run, source, job, kind, self.world.now())?;
+        self.power()?;
+        Err(Halt::Skip)
     }
 
     /// Saves an answer that the script does not accept, so that a person can see it without another request.

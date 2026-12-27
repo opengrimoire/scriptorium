@@ -36,6 +36,7 @@ enum Fault {
     NoLink,
     OtherKind,
     Release,
+    ReleaseInXbrl,
     NotAZip,
     OtherQuarter,
     TwoFiles,
@@ -126,6 +127,12 @@ fn zip(files: &[(&str, &str)]) -> Vec<u8> {
 fn file(report: &str, fault: Fault) -> Vec<u8> {
     let content = match (report, fault) {
         ("10", Fault::OtherQuarter) => instance("3", "2026-09-30"),
+        ("10", Fault::ReleaseInXbrl) => instance("1", "2026-03-31")
+            .replace(
+                "example.invalid/mx.xsd",
+                "example.invalid/eventos-relevantes-2017-08-01/a.xsd",
+            )
+            .replace("NumeroDeTrimestre", "Ticker"),
         ("10", _) => instance("1", "2026-03-31"),
         _ => instance("2", "2026-06-30"),
     };
@@ -367,6 +374,21 @@ fn a_document_that_is_not_a_report_is_not_asked_again() {
     .unwrap();
     assert_eq!(again.plan.order.targets.len(), 1);
     assert_eq!((again.plan.work.reports, again.plan.already_here), (0, 1));
+}
+
+#[test]
+fn a_known_document_that_is_not_a_report_stays_and_the_run_goes_on() {
+    let done = run(Fault::ReleaseInXbrl);
+    assert_eq!(done.run.state, RunState::Finished, "{:?}", done.detail);
+    assert_eq!((done.heard.len(), done.saved.len()), (8, 2));
+    let folders = Folders::new(done.folder.path(), done.folder.path(), false);
+    for original in &done.saved {
+        assert!(crate::plan::full_path(&folders, &original.path).is_file());
+    }
+    let records = Records::open(&folders.records()).unwrap();
+    let left = records.listings(SOURCE).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].report, "20");
 }
 
 #[test]

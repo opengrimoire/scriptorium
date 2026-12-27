@@ -195,10 +195,10 @@ impl ReportView {
 
     /// Asks for the page of the report and of the section that the person wants.
     fn load(&mut self, cx: &mut Context<Self>) {
-        let has_numbers = self
+        let is_here = self
             .report(&self.key, cx)
-            .is_some_and(|(_, report)| report.state >= ReportState::Read);
-        if !has_numbers {
+            .is_some_and(|(_, report)| report.state != ReportState::Available);
+        if !is_here {
             return self.show(Page::new(self.key.clone(), Loaded::Nothing), cx);
         }
         if self.page.is_waiting() {
@@ -319,6 +319,9 @@ async fn read_page(
                 report: key.clone(),
             };
             match store.update(cx, |store, _| store.ask(ask)).await {
+                Ok(Reply::Sections(sections)) if sections.sections.is_empty() => {
+                    return Page::new(key, Loaded::Nothing);
+                }
                 Ok(Reply::Sections(sections)) => Rc::new(sections.sections),
                 answer => return Page::new(key, Loaded::Failed(failed(answer))),
             }
