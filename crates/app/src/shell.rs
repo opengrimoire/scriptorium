@@ -458,8 +458,12 @@ impl Shell {
         }
     }
 
-    /// Tells the map that the focus moved with the keys.
+    /// Tells the map that the focus moved with the keys. A dialog gives the focus back to the map,
+    /// so what happens inside it does not count.
     fn focus_moved(&self, window: &Window, cx: &mut Context<Self>) {
+        if self.dialog.is_some() || self.preferences.is_some() {
+            return;
+        }
         self.map.update(cx, |map, cx| map.focus_moved(window, cx));
     }
 
