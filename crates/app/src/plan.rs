@@ -354,7 +354,6 @@ impl Render for PlanView {
                     .child(help("review-help", texts.review_help, cx)),
             )
             .children(order.practice.map(|practice| results(practice, cx)))
-            .children(problem.map(|problem| warning(problem, cx)))
             .child(
                 Button::new("start", texts.start)
                     .with_icon(Icon::Start)
@@ -362,6 +361,8 @@ impl Render for PlanView {
                     .disabled(!can_start)
                     .on_press(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
             )
+            // It comes with the plan, so it is below the controls and does not move them.
+            .children(problem.map(|problem| warning(problem, cx)))
     }
 }
 
@@ -435,7 +436,7 @@ fn question(
         )
 }
 
-/// What the plan gets, and how long it takes.
+/// What the plan gets, and how long it takes. The rows are the same with and without a plan, so that nothing jumps.
 fn facts(plan: Option<&Plan>, source: &Source, cx: &App) -> impl IntoElement + use<> {
     let texts = texts(cx);
     let language = language(cx);
@@ -464,10 +465,11 @@ fn facts(plan: Option<&Plan>, source: &Source, cx: &App) -> impl IntoElement + u
             known(number(plan.map(|plan| plan.work.reports))),
             cx,
         ))
-        .children(
-            plan.filter(|plan| plan.already_here > 0)
-                .map(|plan| fact(texts.already_saved, group(u64::from(plan.already_here)), cx)),
-        )
+        .child(fact(
+            texts.already_saved,
+            known(number(plan.map(|plan| plan.already_here))),
+            cx,
+        ))
         .child(fact(
             texts.requests,
             known(number(estimate.map(|estimate| estimate.requests))),
@@ -579,7 +581,37 @@ fn results(now: Practice, cx: &mut Context<PlanView>) -> impl IntoElement + use<
 
 #[cfg(test)]
 mod tests {
+    use gpui::{TestAppContext, WindowAppearance};
+    use scriptorium_protocol::RunState;
+
     use super::*;
+    use crate::language::Language;
+    use crate::samples;
+    use crate::theme::{Appearance, apply};
+    use crate::ui::tests::measure;
+
+    #[gpui::test]
+    fn the_plan_does_not_move_the_controls_when_it_arrives(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            apply(Appearance::Light, WindowAppearance::Light, cx);
+            cx.set_global(Language::En);
+        });
+        let cx = cx.add_empty_window();
+        let mut height = |already_here: Option<u32>| {
+            let catalog = samples::catalog();
+            let plan = already_here.map(|already_here| Plan {
+                already_here,
+                ..samples::run(1, RunState::Finished).plan
+            });
+            measure(cx, move |cx| {
+                div().child(facts(plan.as_ref(), &catalog.sources[0], cx))
+            })
+            .height
+        };
+        let waiting = height(None);
+        assert_eq!(height(Some(0)), waiting);
+        assert_eq!(height(Some(1)), waiting);
+    }
 
     const fn wait(from: u32, to: u32) -> Wait {
         Wait {

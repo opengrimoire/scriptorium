@@ -904,7 +904,7 @@ pub fn open_page(address: &str, cx: &App) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -935,7 +935,7 @@ mod tests {
     }
 
     /// The size of a box in the space that GPUI gives to a tooltip.
-    fn measure(
+    pub fn measure(
         cx: &mut VisualTestContext,
         make: impl FnOnce(&App) -> Div + 'static,
     ) -> Size<Pixels> {

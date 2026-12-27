@@ -365,6 +365,10 @@ impl RunsView {
                 reason: StopReason::Interrupted,
             };
         let can_continue = matches!(run.state, RunState::Stopped { .. });
+        // The detail comes with the log. Its line keeps the place until then, so that the log does not jump.
+        let detail_is_late = self.log.is_empty()
+            && self.log_failure.is_none()
+            && matches!(run.state, RunState::Stopped { reason } if reason != StopReason::Person);
         let countdown = until(&run.state)
             .map(|until| language.duration(seconds_between(Timestamp::now(), until)));
         let ended = run.ended.unwrap_or_else(Timestamp::now);
@@ -467,6 +471,9 @@ impl RunsView {
                             .filter(|_| can_continue && !interrupted)
                             .map(|detail| warning(detail, cx)),
                     )
+                    .when(detail_is_late && !interrupted, |top| {
+                        top.child(warning(" ", cx).invisible())
+                    })
                     .children(
                         self.log_failure
                             .map(|kind| warning(texts.failure(kind), cx)),
