@@ -50,7 +50,7 @@ use crate::store::Store;
 const APP_ID: &str = "org.opengrimoire.scriptorium";
 /// Name of the app for the system.
 const APP_NAME: &str = "Scriptorium";
-/// First and smallest size of the window.
+/// Size of the window when it is not maximized, and its smallest size. It opens maximized.
 const WINDOW: ((f32, f32), (f32, f32)) = ((1280.0, 800.0), (960.0, 600.0));
 
 /// A key together with the main key of the system.
@@ -185,7 +185,7 @@ fn start(settings: Settings, file: Option<SettingsFile>, cx: &mut App) {
     let scale = cx.text_scale_factor();
     let bounds = Bounds::centered(None, size(px(width * scale), px(height * scale)), cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(WindowBounds::Maximized(bounds)),
         titlebar: Some(TitlebarOptions {
             title: Some(APP_NAME.into()),
             appears_transparent: true,
