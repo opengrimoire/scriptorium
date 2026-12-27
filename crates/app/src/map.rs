@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, Context, DispatchPhase, Entity, EventEmitter,
+    AnyElement, App, Axis, BorderStyle, Bounds, Context, DispatchPhase, Entity, EventEmitter,
     FocusHandle, Focusable, HitboxBehavior, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, ParentElement, Pixels, Point, Render, Role, ScrollEvent, ScrollStrategy,
     SharedString, Styled, Subscription, Task, TextAlign, TextRun, Toggled, UniformListScrollHandle,
@@ -21,7 +21,8 @@ use crate::cells::{paint_cell, sample};
 use crate::choice::Choice;
 use crate::grid::{Cell, Columns, Direction, Grid, Row, company_of, is_late};
 use crate::language::{QUARTERS, REPORTS, language, texts};
-use crate::scroll::{Extent, Scrollbar};
+use crate::scroll::{Area, Extent, Scrollbar};
+use crate::steps::{Spot, spot_at};
 use crate::store::Store;
 use crate::theme::{ROOT, theme, u};
 use crate::ui::{
@@ -134,6 +135,8 @@ pub struct MapView {
     /// Where the selection of the keyboard started.
     anchor: Option<Cell>,
     by_keyboard: bool,
+    /// The person came with the keys, so the arrows move from quarter to quarter. If not, they scroll.
+    walks: bool,
     press: Option<Press>,
     hover: Option<Hover>,
     hover_task: Option<Task<()>>,
@@ -165,6 +168,7 @@ impl MapView {
             cursor: None,
             anchor: None,
             by_keyboard: false,
+            walks: false,
             press: None,
             hover: None,
             hover_task: None,
@@ -339,6 +343,7 @@ impl MapView {
 
     fn pressed(&mut self, row: Row, event: &MouseDownEvent, cx: &mut Context<Self>) {
         self.by_keyboard = false;
+        self.walks = false;
         self.set_hover(None, cx);
         let adds = event.modifiers.secondary(cx);
         let Some(cell) = self.cell_at(row, event.position) else {
@@ -406,7 +411,7 @@ impl MapView {
 
     /// Opens a quarter: its data when it is here, or what is known of it.
     fn open(&mut self, cell: Cell, cx: &mut Context<Self>) {
-        if let Some(key) = self.key_of(cell) {
+        if let Some(Spot::Report(key)) = self.spot_of(cell) {
             self.clear(cx);
             cx.emit(MapEvent::Open(key));
         } else if self.grid.state(cell).is_some() {
@@ -417,17 +422,49 @@ impl MapView {
         }
     }
 
-    /// The report of a quarter, if it is here.
-    fn key_of(&self, cell: Cell) -> Option<ReportKey> {
+    /// What a dialog shows of a quarter.
+    fn spot_of(&self, cell: Cell) -> Option<Spot> {
         let (region, company) = company_of(self.catalog.as_ref()?, cell)?;
-        let report = company
-            .reports_of(self.grid.quarter(cell.quarter)?)
-            .find(|report| report.state != ReportState::Available)?;
-        Some(ReportKey {
-            source: region.source.clone(),
-            company: company.id.clone(),
-            report: report.id.clone(),
-        })
+        Some(spot_at(region, company, self.grid.quarter(cell.quarter)?))
+    }
+
+    /// Tells the map that the focus moved with the keys.
+    pub fn focus_moved(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.walks = self.focus.is_focused(window);
+        self.by_keyboard = self.walks;
+        if self.walks {
+            self.set_hover(None, cx);
+            self.cursor = self.cursor.or_else(|| self.grid.start());
+            if let Some(cell) = self.cursor {
+                self.show(cell);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Goes where the dialog over the map went.
+    pub fn follow(&mut self, spot: &Spot, cx: &mut Context<Self>) {
+        let Some(cell) = self.catalog.as_ref().and_then(|catalog| {
+            let (source, target) = spot.target(catalog)?;
+            self.grid.cell_of(catalog, &source, &target)
+        }) else {
+            return;
+        };
+        self.cursor = Some(cell);
+        self.anchor = Some(cell);
+        self.show(cell);
+        let selection = match spot {
+            Spot::Report(_) => BTreeSet::new(),
+            Spot::Quarter(..) => BTreeSet::from([cell]),
+        };
+        self.select(selection, cx);
+    }
+
+    /// What scrolls with the keys.
+    pub fn areas(&mut self, cx: &mut Context<Self>) -> Vec<Area> {
+        // Another quarter comes under the pointer.
+        self.set_hover(None, cx);
+        vec![Area::of_list(&self.list), self.years_area(cx)]
     }
 
     fn key_pressed(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -457,7 +494,12 @@ impl MapView {
             }
             _ => return,
         };
+        let modifiers = event.keystroke.modifiers;
+        if !(modifiers.shift || self.walks && !modifiers.modified()) {
+            return;
+        }
         cx.stop_propagation();
+        self.walks = true;
         self.by_keyboard = true;
         self.set_hover(None, cx);
         let cell = match self.cursor {
@@ -644,8 +686,8 @@ impl MapView {
             )
     }
 
-    /// The scrollbar of the years. Its place is always there.
-    fn years_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The years, which scroll in steps of a quarter.
+    fn years_area(&self, cx: &mut Context<Self>) -> Area {
         let drawn = self.drawn.clone();
         let quarters = self.grid.quarters();
         let measure = move || {
@@ -671,13 +713,22 @@ impl MapView {
                 }
             });
         };
+        Area::Steps {
+            axis: Axis::Horizontal,
+            measure: Rc::new(measure),
+            scroll_to: Rc::new(scroll_to),
+        }
+    }
+
+    /// The scrollbar of the years. Its place is always there.
+    fn years_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
             .relative()
             .flex_none()
             .h(u(YEARS_BAR))
             .ml(u(NAMES))
             .mr(u(DATES))
-            .child(Scrollbar::of_steps("years-bar", measure, scroll_to).horizontal())
+            .child(Scrollbar::of("years-bar", self.years_area(cx)))
     }
 
     fn years(&self, cx: &App) -> impl IntoElement + use<> {

@@ -1,17 +1,18 @@
 //! The window: the title bar, the views and the notifications.
 
 use gpui::{
-    Action, App, Context, Entity, FocusHandle, FontWeight, IntoElement, ParentElement, Render,
-    Role, SharedString, Stateful, Styled, Subscription, SystemNotification, Window,
-    WindowAppearance, actions, div, prelude::*, px,
+    Action, App, Context, Entity, FocusHandle, FontWeight, IntoElement, KeyDownEvent, Modifiers,
+    ParentElement, Render, Role, ScrollHandle, SharedString, Stateful, Styled, Subscription,
+    SystemNotification, Window, WindowAppearance, actions, div, prelude::*, px,
 };
 use scriptorium_protocol::{Problem, ReportKey, RunId, RunState};
 
 use crate::assets::Icon;
-use crate::choice::ChoiceView;
+use crate::choice::{Choice, ChoiceView};
 use crate::client::LinkProblem;
 use crate::dashboard::DashboardView;
 use crate::frame::{frame, inside, moves_window, round_bottom_as_window, window_buttons};
+use crate::grid::Direction;
 use crate::language::{Language, texts};
 use crate::map::{MapEvent, MapView};
 use crate::notices::{Notice, NoticeKind};
@@ -20,14 +21,14 @@ use crate::plan::PlanEvent;
 use crate::preferences::{Preferences, PreferencesEvent, change};
 use crate::report::ReportView;
 use crate::runs::{RunsEvent, RunsView};
-use crate::scroll::Scroll;
+use crate::scroll::{Area, Scroll, scroll_with_key};
 use crate::settings::Place;
+use crate::steps::{Spot, Step};
 use crate::store::{Link, Store, StoreEvent};
 use crate::theme::{Appearance, Percent, ROOT, ZOOMS, apply, font, set_text_size, theme, u};
 use crate::ui::{
-    Button, Look, POPUP_EDGE, POPUP_SPACE, SMALL_CONTROL, Side, TOOLTIP_DELAY, TextStyles,
-    focus_next_inside, focus_previous_inside, help, icon, in_the_middle, large_dialog, popup,
-    tooltip,
+    Button, Late, Look, POPUP_EDGE, POPUP_SPACE, SMALL_CONTROL, Side, TOOLTIP_DELAY, TextStyles,
+    focus_next_inside, focus_previous_inside, help, icon, large_dialog, popup, tooltip,
 };
 
 actions!(
@@ -161,16 +162,82 @@ enum Content {
     /// The data of a report.
     Report(Entity<ReportView>),
     /// Quarters that the person chose.
-    Choice(Entity<ChoiceView>),
+    Choice(Entity<ChoiceView>, #[allow(dead_code)] Subscription),
+}
+
+impl Content {
+    /// The quarter that it shows, if the keys can go to another one.
+    fn spot(&self, cx: &App) -> Option<Spot> {
+        match self {
+            Self::Report(report) => Some(report.read(cx).spot()),
+            Self::Choice(choice, _) => choice.read(cx).spot(cx),
+        }
+    }
+
+    /// Returns true if it can show a quarter.
+    fn fits(&self, spot: &Spot) -> bool {
+        matches!(
+            (self, spot),
+            (Self::Report(_), Spot::Report(_)) | (Self::Choice(..), Spot::Quarter(..))
+        )
+    }
+
+    fn areas(&self, cx: &App) -> Vec<Area> {
+        match self {
+            Self::Report(report) => report.read(cx).areas(),
+            Self::Choice(choice, _) => choice.read(cx).areas(),
+        }
+    }
+}
+
+/// What an arrow key does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Arrow {
+    Scroll(Direction),
+    Go(Step),
+}
+
+impl Arrow {
+    /// Reads a key. With a quarter in a dialog, the arrows go to the ones beside it, and Shift scrolls to the sides.
+    fn of(key: &str, modifiers: Modifiers, on_quarter: bool) -> Option<Self> {
+        let direction = match key {
+            "up" => Direction::Up,
+            "down" => Direction::Down,
+            "left" => Direction::Left,
+            "right" => Direction::Right,
+            _ => return None,
+        };
+        let sideways = matches!(direction, Direction::Left | Direction::Right);
+        if modifiers == Modifiers::none() {
+            return Some(match direction {
+                Direction::Left if on_quarter => Self::Go(Step::Earlier),
+                Direction::Right if on_quarter => Self::Go(Step::Later),
+                _ => Self::Scroll(direction),
+            });
+        }
+        if modifiers == Modifiers::shift() && sideways {
+            return Some(Self::Scroll(direction));
+        }
+        match direction {
+            Direction::Up if on_quarter && modifiers == Modifiers::control() => {
+                Some(Self::Go(Step::Above))
+            }
+            Direction::Down if on_quarter && modifiers == Modifiers::control() => {
+                Some(Self::Go(Step::Below))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The large dialog while it is open.
 struct OpenDialog {
     content: Content,
+    /// The other kind of content, from an earlier step. It keeps what the person chose there.
+    kept: Option<Content>,
     focus: FocusHandle,
     /// What had the focus before.
     before: Option<FocusHandle>,
-    _start: Option<Subscription>,
 }
 
 /// The root of the window.
@@ -190,6 +257,7 @@ pub struct Shell {
     /// The panel of the data is open.
     places: bool,
     places_focus: FocusHandle,
+    places_scroll: ScrollHandle,
     focus: FocusHandle,
     _changes: Vec<Subscription>,
 }
@@ -242,6 +310,7 @@ impl Shell {
             preferences: None,
             places: false,
             places_focus: cx.focus_handle(),
+            places_scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             _changes: changes,
         };
@@ -274,7 +343,7 @@ impl Shell {
     fn open(&mut self, key: ReportKey, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.store.clone();
         let report = cx.new(|cx| ReportView::new(store, key, cx));
-        self.open_dialog(Content::Report(report), None, window, cx);
+        self.open_dialog(Content::Report(report), window, cx);
     }
 
     fn open_choice(
@@ -283,22 +352,122 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let content = Self::choice_content(choice, cx);
+        self.open_dialog(content, window, cx);
+    }
+
+    fn choice_content(choice: Entity<ChoiceView>, cx: &mut Context<Self>) -> Content {
         let start = cx.subscribe(&choice, |this, _, event, cx| match event {
             PlanEvent::Started(run) => {
                 this.map.update(cx, MapView::clear);
                 this.show_run(*run, cx);
             }
         });
-        self.open_dialog(Content::Choice(choice), Some(start), window, cx);
+        Content::Choice(choice, start)
     }
 
-    fn open_dialog(
-        &mut self,
-        content: Content,
-        start: Option<Subscription>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Goes to a quarter beside the one of the dialog.
+    fn step(&mut self, step: &Step, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = &mut self.dialog else {
+            return;
+        };
+        let next = dialog.content.spot(cx).and_then(|spot| {
+            let catalog = self.store.read(cx).catalog()?;
+            spot.after(*step, catalog)
+        });
+        let Some(next) = next else {
+            return;
+        };
+        if !dialog.content.fits(&next) {
+            let kept = dialog.kept.take().filter(|kept| kept.fits(&next));
+            let content = kept.unwrap_or_else(|| {
+                let store = self.store.clone();
+                match next.clone() {
+                    Spot::Report(key) => {
+                        Content::Report(cx.new(|cx| ReportView::new(store, key, cx)))
+                    }
+                    Spot::Quarter(source, target) => {
+                        let targets = vec![target];
+                        let choice = Choice { source, targets };
+                        let choice = cx.new(|cx| ChoiceView::new(store, choice, cx));
+                        Self::choice_content(choice, cx)
+                    }
+                }
+            });
+            if let Content::Report(report) = &content {
+                report.update(cx, |report, _| report.clear());
+            }
+            dialog.kept = Some(std::mem::replace(&mut dialog.content, content));
+            // The control with the focus can be in the content that is gone.
+            window.focus(&dialog.focus, cx);
+        }
+        match (&dialog.content, next.clone()) {
+            (Content::Report(report), Spot::Report(key)) => {
+                report.update(cx, |report, cx| report.go_to(key, cx));
+            }
+            (Content::Choice(choice, _), Spot::Quarter(source, target)) => {
+                let targets = vec![target];
+                let next = Choice { source, targets };
+                choice.update(cx, |choice, cx| choice.go_to(next, cx));
+            }
+            _ => {}
+        }
+        if self.view == View::Map {
+            self.map.update(cx, |map, cx| map.follow(&next, cx));
+        }
+        cx.notify();
+    }
+
+    /// Uses the arrows that no control needed.
+    fn key_pressed(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let is_covered = self.preferences.is_some() || self.places;
+        let on_quarter = !is_covered
+            && self
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.content.spot(cx).is_some());
+        let keystroke = &event.keystroke;
+        match Arrow::of(&keystroke.key, keystroke.modifiers, on_quarter) {
+            Some(Arrow::Go(step)) => self.step(&step, window, cx),
+            Some(Arrow::Scroll(direction)) => {
+                let areas = self.areas(cx);
+                scroll_with_key(&areas, direction, window, cx);
+                cx.notify();
+            }
+            None => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// What scrolls with the keys: only what is over everything else.
+    fn areas(&self, cx: &mut Context<Self>) -> Vec<Area> {
+        if let Some(open) = &self.preferences {
+            return open.view.read(cx).areas();
+        }
+        if self.places {
+            return vec![Area::Handle(self.places_scroll.clone())];
+        }
+        if let Some(dialog) = &self.dialog {
+            return dialog.content.areas(cx);
+        }
+        match self.view {
+            View::Dashboard => self.dashboard.read(cx).areas(),
+            View::Map => self.map.update(cx, MapView::areas),
+            View::Pipelines => self.pipelines.read(cx).areas(),
+            View::Runs => self.runs.read(cx).areas(),
+        }
+    }
+
+    /// Tells the map that the focus moved with the keys. A dialog gives the focus back to the map,
+    /// so what happens inside it does not count.
+    fn focus_moved(&self, window: &Window, cx: &mut Context<Self>) {
+        if self.dialog.is_some() || self.preferences.is_some() {
+            return;
+        }
+        self.map.update(cx, |map, cx| map.focus_moved(window, cx));
+    }
+
+    fn open_dialog(&mut self, content: Content, window: &mut Window, cx: &mut Context<Self>) {
         let focus = cx.focus_handle();
         let before = window.focused(cx);
         window.focus(&focus, cx);
@@ -306,7 +475,7 @@ impl Shell {
             content,
             focus,
             before,
-            _start: start,
+            kept: None,
         });
         cx.notify();
     }
@@ -338,7 +507,7 @@ impl Shell {
         if let Some(dialog) = &self.dialog {
             let went_back = match &dialog.content {
                 Content::Report(_) => false,
-                Content::Choice(choice) => {
+                Content::Choice(choice, _) => {
                     let choice = choice.clone();
                     choice.update(cx, |choice, cx| choice.go_back(window, cx))
                 }
@@ -502,8 +671,16 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &PreviousView, window, cx| {
                 this.go_with_keys(this.view.after(VIEWS.len() - 1), window, cx);
             }))
-            .on_action(|_: &NextControl, window, cx| window.focus_next(cx))
-            .on_action(|_: &PreviousControl, window, cx| window.focus_prev(cx))
+            .on_action(cx.listener(|this, _: &NextControl, window, cx| {
+                window.focus_next(cx);
+                this.focus_moved(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousControl, window, cx| {
+                window.focus_prev(cx);
+                this.focus_moved(window, cx);
+            }))
+            .on_action(cx.listener(Self::step))
+            .on_key_down(cx.listener(Self::key_pressed))
             .child(frame(content, window, cx))
             .children(dialog)
             .children(self.preferences.as_ref().map(|open| open.view.clone()))
@@ -516,7 +693,7 @@ impl Shell {
         let dialog = self.dialog.as_ref()?;
         let (label, content) = match &dialog.content {
             Content::Report(report) => (texts(cx).report.into(), report.clone().into_any_element()),
-            Content::Choice(choice) => {
+            Content::Choice(choice, _) => {
                 (choice.read(cx).title(cx), choice.clone().into_any_element())
             }
         };
@@ -539,16 +716,13 @@ impl Shell {
         let store = self.store.read(cx);
         if store.catalog().is_none() {
             // The strip above says why when the connection is lost.
-            let text = match store.link() {
-                Link::Connecting => texts(cx).connecting,
-                Link::Ready => texts(cx).loading,
-                Link::Lost { .. } => "",
+            return match store.link() {
+                _ if store.trouble().is_some() => div().into_any_element(),
+                Link::Ready => Late::new("loading", texts(cx).loading).into_any_element(),
+                Link::Connecting | Link::Lost => {
+                    Late::new("connecting", texts(cx).connecting).into_any_element()
+                }
             };
-            return in_the_middle([div()
-                .text_color(theme(cx).text_2)
-                .child(text)
-                .into_any_element()])
-            .into_any_element();
         }
         match self.view {
             View::Map => self.map.clone().into_any_element(),
@@ -695,12 +869,12 @@ impl Shell {
         let colors = theme(cx);
         let store = self.store.read(cx);
         let place = store.settings().place.clone();
+        let lost = store.trouble().is_some();
         let state = match store.link() {
-            Link::Connecting => texts(cx).connecting,
+            _ if lost => texts(cx).disconnected,
             Link::Ready => "",
-            Link::Lost { .. } => texts(cx).disconnected,
+            Link::Connecting | Link::Lost => texts(cx).connecting,
         };
-        let lost = matches!(store.link(), Link::Lost { .. });
         let problem = lost
             || store
                 .catalog()
@@ -861,6 +1035,7 @@ impl Shell {
             .flex_col()
             .child(
                 Scroll::new("places-scroll", lines)
+                    .track(&self.places_scroll)
                     .inset(0.0)
                     .outside(POPUP_EDGE)
                     .floating(),
@@ -871,8 +1046,8 @@ impl Shell {
     fn trouble(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let texts = texts(cx);
         let store = self.store.read(cx);
-        let (text, detail, lost) = match store.link() {
-            Link::Lost { problem } => {
+        let (text, detail, lost) = match store.trouble() {
+            Some(problem) => {
                 let (text, detail) = match problem {
                     LinkProblem::Name(name) => (texts.unknown_host, name.clone()),
                     LinkProblem::Version { .. } => (texts.other_version, String::new()),
@@ -883,7 +1058,7 @@ impl Shell {
                 };
                 (text, detail, true)
             }
-            Link::Connecting | Link::Ready => {
+            None => {
                 let problem = store.catalog()?.problems.first()?;
                 let (text, detail) = match problem {
                     Problem::HalfWritten { .. } => (texts.half_written, String::new()),
@@ -1038,6 +1213,26 @@ mod tests {
             spaces,
             [Space::Least, Space::Icons, Space::Short, Space::Full]
         );
+    }
+
+    #[test]
+    fn the_arrows_scroll_or_go_to_another_quarter() {
+        let none = Modifiers::none();
+        let control = Modifiers::control();
+        let shift = Modifiers::shift();
+        let arrow = |key, modifiers, on_quarter| Arrow::of(key, modifiers, on_quarter);
+        let scroll = |direction| Some(Arrow::Scroll(direction));
+        let go = |step| Some(Arrow::Go(step));
+        assert_eq!(arrow("left", none, false), scroll(Direction::Left));
+        assert_eq!(arrow("left", none, true), go(Step::Earlier));
+        assert_eq!(arrow("right", none, true), go(Step::Later));
+        assert_eq!(arrow("right", shift, true), scroll(Direction::Right));
+        assert_eq!(arrow("down", none, true), scroll(Direction::Down));
+        assert_eq!(arrow("up", control, true), go(Step::Above));
+        assert_eq!(arrow("down", control, true), go(Step::Below));
+        assert_eq!(arrow("down", control, false), None);
+        assert_eq!(arrow("left", Modifiers::alt(), true), None);
+        assert_eq!(arrow("a", none, true), None);
     }
 
     #[test]

@@ -26,6 +26,7 @@ mod samples;
 mod scroll;
 mod settings;
 mod shell;
+mod steps;
 mod store;
 mod theme;
 mod ui;

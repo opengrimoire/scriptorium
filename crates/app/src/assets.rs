@@ -67,6 +67,7 @@ icons! {
     Start = "play.svg",
     Stop = "octagon-x.svg",
     Sun = "sun.svg",
+    Up = "chevron-up.svg",
     Warning = "triangle-alert.svg",
 }
 

@@ -17,7 +17,7 @@ use scriptorium_protocol::{
 
 use crate::assets::Icon;
 use crate::language::{Language, REQUESTS, Texts, group, language, size, texts};
-use crate::scroll::Scrollbar;
+use crate::scroll::{Area, Scrollbar};
 use crate::store::Store;
 use crate::theme::{Theme, theme, u};
 use crate::ui::{Button, Look, ROW, TOOLTIP_DELAY, TextStyles, in_the_middle, warning};
@@ -80,6 +80,11 @@ impl RunsView {
         };
         view.read_log(cx);
         view
+    }
+
+    /// What scrolls with the keys.
+    pub fn areas(&self) -> Vec<Area> {
+        vec![Area::of_list(&self.rows), Area::of_list(&self.list)]
     }
 
     /// Shows a run.

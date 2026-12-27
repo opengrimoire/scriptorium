@@ -26,10 +26,7 @@ pub enum Link {
     /// It answers.
     Ready,
     /// It does not. The app looks for it again by itself.
-    Lost {
-        /// Why.
-        problem: LinkProblem,
-    },
+    Lost,
 }
 
 /// Something that the person must know.
@@ -43,6 +40,8 @@ pub struct Store {
     settings: Settings,
     file: Option<SettingsFile>,
     link: Link,
+    /// Why the last connection ended or did not start.
+    trouble: Option<LinkProblem>,
     connection: Option<Connection>,
     /// Failed connections in a row.
     failures: usize,
@@ -69,6 +68,7 @@ impl Store {
             settings,
             file,
             link: Link::Connecting,
+            trouble: None,
             connection: None,
             failures: 0,
             questions: 0,
@@ -93,6 +93,11 @@ impl Store {
 
     pub fn catalog(&self) -> Option<&Rc<Catalog>> {
         self.catalog.as_ref()
+    }
+
+    /// Why there is no connection. It stays while the app tries again, until the collector answers.
+    pub fn trouble(&self) -> Option<&LinkProblem> {
+        self.trouble.as_ref()
     }
 
     pub fn source(&self, id: &str) -> Option<&Source> {
@@ -133,6 +138,7 @@ impl Store {
         }
         self.change_settings(|settings| settings.place = place, cx);
         self.catalog = None;
+        self.trouble = None;
         self.runs = Rc::default();
         self.failures = 0;
         self.connect(cx);
@@ -191,6 +197,7 @@ impl Store {
         match arrival {
             Arrival::Ready => {
                 self.link = Link::Ready;
+                self.trouble = None;
                 self.failures = 0;
                 self.refresh(cx);
                 cx.notify();
@@ -211,7 +218,8 @@ impl Store {
         self.waiting.clear();
         self.connection = None;
         self.refresh_task = None;
-        self.link = Link::Lost { problem };
+        self.trouble = Some(problem);
+        self.link = Link::Lost;
         let wait = RETRY_SECONDS[self.failures.min(RETRY_SECONDS.len() - 1)];
         self.failures += 1;
         self.link_task = Some(cx.spawn(async move |this, cx| {

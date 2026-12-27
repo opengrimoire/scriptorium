@@ -13,7 +13,7 @@ use crate::assets::Icon;
 use crate::frame::inside;
 use crate::language::{Language, texts};
 use crate::planned::PLANNED;
-use crate::scroll::Scroll;
+use crate::scroll::{Area, Scroll};
 use crate::settings::Settings;
 use crate::shell::{Back, NextControl, PreviousControl, apply_language};
 use crate::store::Store;
@@ -442,6 +442,11 @@ impl Preferences {
                         row.child(div().min_w_0().truncate().child(texts.appearance))
                     }),
             )
+    }
+
+    /// What scrolls with the keys.
+    pub fn areas(&self) -> Vec<Area> {
+        vec![Area::Handle(self.content.clone())]
     }
 
     fn content(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {

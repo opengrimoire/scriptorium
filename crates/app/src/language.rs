@@ -304,6 +304,8 @@ texts! {
     no_numbers: "No extracted numbers yet", "Aún no hay números extraídos";
     earlier: "Earlier quarter", "Trimestre anterior";
     later: "Later quarter", "Trimestre siguiente";
+    above: "Company above", "Empresa de arriba";
+    below: "Company below", "Empresa de abajo";
     loading: "Loading", "Cargando";
     thousands: "thousands", "miles";
     millions: "millions", "millones";

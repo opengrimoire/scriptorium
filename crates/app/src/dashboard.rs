@@ -1,8 +1,8 @@
 //! The totals: what is here and what is missing, what comes next, the disk and the sources.
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, IntoElement, ParentElement, Render, Role, SharedString,
-    Styled, Window, canvas, div, prelude::*, px, relative,
+    AnyElement, App, Context, Div, Entity, IntoElement, ParentElement, Render, Role, ScrollHandle,
+    SharedString, Styled, Window, canvas, div, prelude::*, px, relative,
 };
 use jiff::Zoned;
 use jiff::civil::Date;
@@ -14,7 +14,7 @@ use crate::figures::MISSING;
 use crate::grid::Grid;
 use crate::language::{COMPANIES, FILES, REPORTS, group, language, size, texts};
 use crate::pipelines::script_color;
-use crate::scroll::Scroll;
+use crate::scroll::{Area, Scroll};
 use crate::store::Store;
 use crate::theme::{theme, u};
 use crate::ui::{ROW, TOOLTIP_DELAY, TextStyles, icon, tooltip_with_title};
@@ -44,12 +44,21 @@ const NEXT: usize = 8;
 /// The view.
 pub struct DashboardView {
     store: Entity<Store>,
+    scroll: ScrollHandle,
 }
 
 impl DashboardView {
     pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
-        Self { store }
+        Self {
+            store,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    /// What scrolls with the keys.
+    pub fn areas(&self) -> Vec<Area> {
+        vec![Area::Handle(self.scroll.clone())]
     }
 }
 
@@ -57,7 +66,9 @@ impl Render for DashboardView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = div().id("dashboard").px(u(20.0)).pt(u(16.0)).pb(u(24.0));
         let Some(catalog) = self.store.read(cx).catalog().cloned() else {
-            return Scroll::new("dashboard-scroll", view).size_full();
+            return Scroll::new("dashboard-scroll", view)
+                .track(&self.scroll)
+                .size_full();
         };
         let today = Zoned::now().date();
         let view = view
@@ -84,7 +95,9 @@ impl Render for DashboardView {
                     ),
             )
             .child(sources(&catalog, cx).mt(u(36.0)));
-        Scroll::new("dashboard-scroll", view).size_full()
+        Scroll::new("dashboard-scroll", view)
+            .track(&self.scroll)
+            .size_full()
     }
 }
 

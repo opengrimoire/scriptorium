@@ -17,6 +17,8 @@ use crate::theme::{font, t, theme, u};
 
 /// Time before a tooltip appears.
 pub const TOOLTIP_DELAY: Duration = Duration::from_millis(400);
+/// How long the app waits in silence for something that usually comes at once.
+pub const PATIENCE: Duration = Duration::from_millis(500);
 /// Height of a control.
 pub const CONTROL: f32 = 32.0;
 /// Height of a button on the title bar.
@@ -597,6 +599,46 @@ pub fn large_dialog(
             Button::icon("close-dialog", Icon::Close, texts(cx).close).on_press(close.clone()),
         ));
     modal(label, focus, panel, close, window, cx)
+}
+
+/// A text in the middle about something that is on its way. It appears only when the wait is real.
+#[derive(IntoElement)]
+pub struct Late {
+    id: ElementId,
+    text: &'static str,
+}
+
+impl Late {
+    /// Another identity starts another wait.
+    pub fn new(id: impl Into<ElementId>, text: &'static str) -> Self {
+        Self {
+            id: id.into(),
+            text,
+        }
+    }
+}
+
+impl RenderOnce for Late {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let is_late = window.use_keyed_state(self.id, cx, |_, cx| {
+            cx.spawn(async move |is_late, cx| {
+                cx.background_executor().timer(PATIENCE).await;
+                // It can be here already, and then the text is gone.
+                let _ = is_late.update(cx, |is_late, cx| {
+                    *is_late = true;
+                    cx.notify();
+                });
+            })
+            .detach();
+            false
+        });
+        in_the_middle(is_late.read(cx).then(|| {
+            div()
+                .text_color(theme(cx).text_2)
+                .child(self.text)
+                .into_any_element()
+        }))
+    }
 }
 
 /// A panel in the middle of the window that keeps the focus inside. A press outside of it closes it.
