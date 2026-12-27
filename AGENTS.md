@@ -2,7 +2,7 @@
 
 Scriptorium collects public data from official sources, shows what is saved, missing or expected next, and records where every file came from. It is the shared source of data for all Open Grimoire projects. It is free and open source (Apache 2.0).
 
-The app shows the data that exists and runs a practice source with invented data. No script contacts a real source yet.
+The app shows the data that exists, runs a practice source with invented data, and gets the reports of CNBV (Mexico) with a real script. The script of the SEC (United States) is still in Finance Grimoire.
 
 ## How to read this file
 
@@ -60,10 +60,10 @@ Scriptorium does that work once, in the open:
 - Each file has a record: source, address, date, version of the script and checksum.
 - A comparison can use a small random sample. The app never sends a report by itself.
 - Build only the sources of finance now. Move the United States pipeline out of Finance Grimoire only after the design works with Mexico.
+- `ureq` sends the requests, because it is small and blocking, and one run sends one request at a time. `rustls` with the root certificates of Mozilla checks the server. `zip` and `roxmltree` read the files of a source. All of them are established, and a source never adds its own library.
 
 **Open:**
 
-- The library that sends the requests of a real script.
 - Where the published files are, and which project signs them.
 
 ## Rules for sources

@@ -45,6 +45,8 @@ pub struct Job {
     pub target: Target,
     /// Identifier at the source.
     pub report: String,
+    /// Day and time at the source, as ISO 8601 text.
+    pub received: String,
 }
 
 /// Finds a source of a mode.
@@ -198,6 +200,7 @@ fn group(definition: &Definition, wanted: &[(&Target, &Listing)]) -> Vec<Group> 
                     .map(|(target, listing)| Job {
                         target: target.clone(),
                         report: listing.report.clone(),
+                        received: listing.received.clone(),
                     })
                     .collect(),
             }
@@ -375,7 +378,7 @@ mod tests {
         assert_eq!((plan.work.groups, plan.work.reports), (3, 4));
         assert_eq!(plan.order.wait.from, Seconds::whole(30));
         assert_eq!(plan.order.practice, None, "a real source has no practice");
-        assert_eq!(plan.blocked, Some(Blocked::NoScript));
+        assert_eq!(plan.blocked, None);
         let again = prepare(&folders, &settings, &records, plan.order.clone(), now).unwrap();
         assert_eq!(again.plan.fingerprint, plan.fingerprint);
         let unknown = order(&[("WALMEX", "2019-Q1")]);
@@ -420,6 +423,7 @@ mod tests {
                 &Job {
                     target: target("AMX", "2025-Q1"),
                     report: report.to_owned(),
+                    received: String::new(),
                 },
             )
         };

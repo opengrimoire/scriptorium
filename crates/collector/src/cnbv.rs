@@ -1,0 +1,463 @@
+//! The script of CNBV: it gets the quarterly reports of Mexican companies from the search page of STIV.
+//!
+//! The page has no interface for programs, so the script sends the same forms as the page. Each answer must be what
+//! the next step needs. Anything else stops the run before another request.
+
+use std::collections::HashMap;
+
+use jiff::Span;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use scriptorium_protocol::{Quarter, StepKind, StopReason};
+
+use crate::definitions::Definition;
+use crate::engine::{Call, Problem, Reaction, Script};
+use crate::html::{decode, fields, tags, words};
+use crate::http::{Client, Fields, origin};
+use crate::plan::{Group, Job};
+use crate::xbrl::Instance;
+use crate::{Error, Result};
+
+/// Short name of the source.
+pub const SOURCE: &str = "cnbv";
+
+/// Public certificate of GlobalSign that the server does not send with its own. Only this script trusts it.
+const CERTIFICATE: &[u8] = include_bytes!("../../../sources/cnbv/intermediate.pem");
+
+/// Part of a page that is searched for a test for people.
+const START_OF_PAGE: usize = 200_000;
+/// Word of a test for people.
+const TEST_FOR_PEOPLE: &str = "captcha";
+/// Field that every form of the site has.
+const STATE: &str = "__VIEWSTATE";
+/// Start of the names of the fields of the search.
+const FORM: &str = "ctl00$DefaultPlaceholder$";
+/// Number of the financial reports in the list of kinds.
+const FINANCIAL: &str = "4";
+/// Kind of report that this script gets, in the words of its page.
+const KIND: &str = "Financiera Trimestral XBRL";
+/// Button of the page of a report that sends the file.
+const DOWNLOAD: &str = "DataViewContenido$DescargaArchivo";
+/// Start of the address of a report.
+const REPORT_PAGE: &str = "Detalle.aspx?enc=";
+/// First bytes of a ZIP.
+const ZIP: &[u8] = b"PK";
+/// Facts of the report that say its quarter.
+const NUMBER_FACT: &str = "NumeroDeTrimestre";
+const END_FACT: &str = "DateOfEndOfReportingPeriod2013";
+
+/// A company in the list of the page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Issuer {
+    number: String,
+    name: String,
+}
+
+/// The script, with what the last answers gave.
+#[derive(Debug)]
+pub struct CnbvScript {
+    page: String,
+    origin: String,
+    program: String,
+    client: Option<Client>,
+    /// The companies, by ticker. A ticker that is there twice has none.
+    issuers: HashMap<String, Option<Issuer>>,
+    /// Fields of the last page with the search.
+    search: Fields,
+    /// Address of the report.
+    link: Option<String>,
+    /// Fields of the page of the report.
+    report: Option<Fields>,
+}
+
+impl CnbvScript {
+    /// Makes the script.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file of the source has no safe address, or no name for the program.
+    pub fn new(definition: &Definition) -> Result<Self> {
+        Ok(Self {
+            page: definition.site.clone(),
+            origin: origin(&definition.site)?,
+            program: definition
+                .client
+                .clone()
+                .ok_or_else(|| Error::form("the source")("it does not name the program"))?,
+            client: None,
+            issuers: HashMap::new(),
+            search: Fields::default(),
+            link: None,
+            report: None,
+        })
+    }
+
+    fn send(&self, address: &str, form: Option<&Fields>) -> Reaction {
+        match &self.client {
+            Some(client) => client.ask(address, form),
+            None => stop(
+                Reaction::default(),
+                "there is no session, so nothing was sent",
+            ),
+        }
+    }
+
+    /// Reads the answer of a page. The first problem wins.
+    fn read<T>(
+        mut reaction: Reaction,
+        read: impl FnOnce(&str) -> std::result::Result<T, String>,
+    ) -> (Reaction, Option<T>) {
+        if reaction.problem.is_some() {
+            return (reaction, None);
+        }
+        let start = &reaction.content[..reaction.content.len().min(START_OF_PAGE)];
+        if String::from_utf8_lossy(start)
+            .to_lowercase()
+            .contains(TEST_FOR_PEOPLE)
+        {
+            reaction.problem = Some(Problem {
+                reason: StopReason::Refused,
+                detail: "the site shows a test for people".to_owned(),
+            });
+            return (reaction, None);
+        }
+        match read(&String::from_utf8_lossy(&reaction.content)) {
+            Ok(value) => (reaction, Some(value)),
+            Err(detail) => (stop(reaction, &detail), None),
+        }
+    }
+
+    fn open(&mut self) -> Reaction {
+        // A new client has no cookies, as a new visit.
+        self.client = match Client::new(&self.origin, &self.program, Some(CERTIFICATE)) {
+            Ok(client) => Some(client),
+            Err(error) => return stop(Reaction::default(), &error.to_string()),
+        };
+        let (reaction, page) = Self::read(self.send(&self.page, None), |page| {
+            Ok((form_of(page)?, issuers(page)?))
+        });
+        if let Some((form, issuers)) = page {
+            self.search = form;
+            self.issuers = issuers;
+        }
+        reaction
+    }
+
+    fn search(&mut self, group: &Group) -> Reaction {
+        let form = match self.search_form(group) {
+            Ok(form) => form,
+            Err(detail) => return stop(Reaction::default(), &detail),
+        };
+        let (reaction, form) = Self::read(self.send(&self.page, Some(&form)), |page| {
+            let form = form_of(page)?;
+            let rows = rows(page);
+            for job in &group.jobs {
+                match rows.iter().find(|row| row.report == job.report) {
+                    Some(row) if row.ticker == group.company => {}
+                    Some(row) => {
+                        return Err(format!(
+                            "the report {} is of {:?} and not of {}",
+                            job.report, row.ticker, group.company
+                        ));
+                    }
+                    None => {
+                        return Err(format!(
+                            "the report {} is not one of the {} reports of the search",
+                            job.report,
+                            rows.len()
+                        ));
+                    }
+                }
+            }
+            Ok(form)
+        });
+        if let Some(form) = form {
+            self.search = form;
+        }
+        reaction
+    }
+
+    fn search_form(&self, group: &Group) -> std::result::Result<Fields, String> {
+        let issuer = self
+            .issuers
+            .get(&group.company)
+            .ok_or_else(|| format!("the site does not list {}", group.company))?
+            .as_ref()
+            .ok_or_else(|| format!("the site lists {} twice", group.company))?;
+        let (from, to) = days(&group.jobs)?;
+        let mut form = self.search.clone();
+        for (name, value) in [
+            ("ctl00_DefaultPlaceholder_ComboEmisoras_VI", &*issuer.number),
+            ("ctl00$DefaultPlaceholder$ComboEmisoras", &issuer.name),
+            (
+                "ctl00$DefaultPlaceholder$ComboEmisoras$DDD$L",
+                &issuer.number,
+            ),
+            ("ctl00$DefaultPlaceholder$ComboPeriodo", "0"),
+            ("ctl00$DefaultPlaceholder$ComboTipoInformacion", FINANCIAL),
+            ("ctl00_DefaultPlaceholder_ComboFiltroPersonalizado_VI", "0"),
+            (
+                "ctl00$DefaultPlaceholder$ComboFiltroPersonalizado",
+                "Ver todos",
+            ),
+            (
+                "ctl00$DefaultPlaceholder$ComboFiltroPersonalizado$DDD$L",
+                "0",
+            ),
+        ] {
+            form.set(name, value);
+        }
+        for (name, day) in [("DateDesde", from), ("DateHasta", to)] {
+            let start = day
+                .to_zoned(TimeZone::UTC)
+                .map_err(|error| error.to_string())?;
+            form.set(
+                format!("{FORM}{name}"),
+                day.strftime("%d/%m/%Y").to_string(),
+            );
+            form.set(
+                format!("DefaultPlaceholder_{name}_Raw"),
+                start.timestamp().as_millisecond().to_string(),
+            );
+        }
+        form.set(format!("{FORM}BotonBuscar"), "");
+        Ok(form)
+    }
+
+    fn find_link(&mut self, job: &Job) -> Reaction {
+        (self.link, self.report) = (None, None);
+        let mut form = self.search.clone();
+        form.set("__CALLBACKID", format!("{FORM}callbackPanel"));
+        form.set("__CALLBACKPARAM", format!("c0:{}", job.report));
+        let (reaction, link) = Self::read(self.send(&self.page, Some(&form)), |page| {
+            link(&decode(page)).ok_or_else(|| "the answer has no address of a report".to_owned())
+        });
+        self.link = link.map(|link| format!("{}/{link}", self.origin));
+        reaction
+    }
+
+    fn open_report(&mut self, address: &str) -> Reaction {
+        let (reaction, form) = Self::read(self.send(address, None), |page| {
+            if !words(page).contains(KIND) {
+                return Err("it is not a quarterly report in XBRL".to_owned());
+            }
+            if !decode(page).contains(DOWNLOAD) {
+                return Err("the report has no file".to_owned());
+            }
+            form_of(page)
+        });
+        self.report = form;
+        reaction
+    }
+
+    fn download(&mut self, address: &str) -> Reaction {
+        let Some(mut form) = self.report.take() else {
+            return stop(
+                Reaction::default(),
+                "the page of the report is not open, so nothing was sent",
+            );
+        };
+        form.set("__EVENTTARGET", DOWNLOAD);
+        form.set("__EVENTARGUMENT", "");
+        let reaction = self.send(address, Some(&form));
+        if reaction.problem.is_some() || reaction.content.starts_with(ZIP) {
+            return reaction;
+        }
+        Self::read(reaction, |_| {
+            Err::<(), _>("the file is not a ZIP".to_owned())
+        })
+        .0
+    }
+}
+
+impl Script for CnbvScript {
+    fn address(&mut self, call: &Call<'_>) -> Result<Option<String>> {
+        if call.sent > 0 {
+            return Ok(None);
+        }
+        match call.step {
+            StepKind::Page | StepKind::File => self
+                .link
+                .clone()
+                .map(Some)
+                .ok_or_else(|| Error::form("the script")("it has no address of the report")),
+            _ => Ok(Some(self.page.clone())),
+        }
+    }
+
+    fn ask(&mut self, call: &Call<'_>, address: &str) -> Reaction {
+        match (call.step, call.job) {
+            (StepKind::Open, _) => self.open(),
+            (StepKind::Search, _) => self.search(call.group),
+            (StepKind::Link, Some(job)) => self.find_link(job),
+            (StepKind::Page, _) => self.open_report(address),
+            (StepKind::File, _) => self.download(address),
+            _ => stop(
+                Reaction::default(),
+                "the script does not know this step, so nothing was sent",
+            ),
+        }
+    }
+
+    fn check(&mut self, job: &Job, content: &[u8]) -> std::result::Result<(), Problem> {
+        let detail = match Instance::from_zip(content).map(|report| quarter(&report)) {
+            Ok(Ok(quarter)) if quarter == job.target.quarter => return Ok(()),
+            Ok(Ok(quarter)) => format!(
+                "the report {} is of {quarter} and not of {}. The file stays",
+                job.report, job.target.quarter
+            ),
+            Ok(Err(detail)) => format!("{detail}. The file stays"),
+            Err(error) => format!("{error}. The file stays"),
+        };
+        Err(Problem {
+            reason: StopReason::Unexpected,
+            detail,
+        })
+    }
+}
+
+fn stop(reaction: Reaction, detail: &str) -> Reaction {
+    Reaction {
+        problem: Some(Problem {
+            reason: StopReason::Unexpected,
+            detail: detail.to_owned(),
+        }),
+        ..reaction
+    }
+}
+
+fn form_of(page: &str) -> std::result::Result<Fields, String> {
+    let form = fields(page);
+    if form.has(STATE) {
+        Ok(form)
+    } else {
+        Err("the page has no form".to_owned())
+    }
+}
+
+/// Reads the list of companies. Their names are in the page, and their numbers are in one of its scripts, in the same
+/// order.
+fn issuers(page: &str) -> std::result::Result<HashMap<String, Option<Issuer>>, String> {
+    let names: Vec<String> = tags(page, "td")
+        .filter(|tag| tag.attribute("class").as_deref() == Some("dxeListBoxItem"))
+        .map(|tag| words(tag.content("td")))
+        .filter(|name| name.starts_with('['))
+        .collect();
+    let numbers: Vec<&str> = page
+        .split_once("DDD_L');")
+        .and_then(|(_, after)| after.split_once("dxo.itemsValue=["))
+        .and_then(|(_, after)| after.split_once("];"))
+        .map(|(list, _)| {
+            list.split(',')
+                .map(|number| number.trim().trim_matches(['\'', '"']))
+                .collect()
+        })
+        .unwrap_or_default();
+    if names.is_empty() || names.len() != numbers.len() {
+        return Err(format!(
+            "the list of companies has {} names and {} numbers",
+            names.len(),
+            numbers.len()
+        ));
+    }
+    let mut issuers = HashMap::new();
+    for (name, number) in names.into_iter().zip(numbers) {
+        let Some((ticker, _)) = name[1..].split_once(']') else {
+            continue;
+        };
+        issuers
+            .entry(ticker.trim().to_owned())
+            .and_modify(|issuer| *issuer = None)
+            .or_insert_with(|| {
+                Some(Issuer {
+                    number: number.to_owned(),
+                    name: name.clone(),
+                })
+            });
+    }
+    Ok(issuers)
+}
+
+/// One report in the answer of a search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Row {
+    report: String,
+    ticker: String,
+}
+
+/// Reads the table of a search. The identifiers of its rows are together in one field.
+fn rows(page: &str) -> Vec<Row> {
+    let form = fields(page);
+    let reports = form
+        .get("ctl00$DefaultPlaceholder$GridViewResultados$DXKVInput")
+        .unwrap_or_default();
+    let reports: Vec<&str> = reports
+        .trim_matches(['[', ']'])
+        .split(',')
+        .map(|report| report.trim().trim_matches('\''))
+        .collect();
+    tags(page, "tr")
+        .filter_map(|tag| {
+            let id = tag.attribute("id")?;
+            let (_, place) = id.rsplit_once("DXDataRow")?;
+            let report = *reports.get(place.parse::<usize>().ok()?)?;
+            let ticker = tags(tag.content("tr"), "td").nth(1)?;
+            Some(Row {
+                report: report.to_owned(),
+                ticker: words(ticker.content("td")),
+            })
+        })
+        .collect()
+}
+
+/// Finds the address of a report in an answer. It can only be a page of the same site.
+fn link(answer: &str) -> Option<String> {
+    let start = answer.find(REPORT_PAGE)?;
+    let link: String = answer[start..]
+        .chars()
+        .take_while(|next| next.is_ascii_graphic() && !"\"'\\&<>".contains(*next))
+        .collect();
+    (link.len() > REPORT_PAGE.len()).then_some(link)
+}
+
+/// Returns the days of a search: the ones of the reports, with one more at each side. An answer has at most 20
+/// reports, so a whole year can be too much.
+fn days(jobs: &[Job]) -> std::result::Result<(Date, Date), String> {
+    let days = jobs
+        .iter()
+        .map(|job| {
+            job.received
+                .get(..10)
+                .and_then(|day| day.parse::<Date>().ok())
+                .ok_or_else(|| format!("the report {} has no day", job.report))
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let (Some(first), Some(last)) = (days.iter().min(), days.iter().max()) else {
+        return Err("the group has no reports".to_owned());
+    };
+    let one = Span::new().days(1);
+    match (first.checked_sub(one), last.checked_add(one)) {
+        (Ok(from), Ok(to)) => Ok((from, to)),
+        _ => Err("the days of the reports are wrong".to_owned()),
+    }
+}
+
+/// Returns the quarter that a report says it has. Both of its facts must agree.
+fn quarter(report: &Instance) -> std::result::Result<Quarter, String> {
+    let fact = |name| {
+        report
+            .first(name)
+            .ok_or_else(|| format!("the report does not have the fact {name}"))
+    };
+    let (number, end) = (fact(NUMBER_FACT)?, fact(END_FACT)?);
+    // `4D` is the fourth quarter after the audit.
+    let digits = number.trim_end_matches(['D', 'd']);
+    end.parse::<Date>()
+        .ok()
+        .and_then(Quarter::of_period_end)
+        .filter(|quarter| digits == quarter.number().to_string())
+        .ok_or_else(|| format!("the report says quarter {number:?} and the last day {end:?}"))
+}
+
+#[cfg(test)]
+mod tests;

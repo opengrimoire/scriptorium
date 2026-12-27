@@ -68,6 +68,8 @@ pub struct Definition {
     pub datasets: Vec<DatasetFile>,
     /// Ending of the names of its original files, if this program runs the script.
     pub file_ending: Option<String>,
+    /// Name that the program tells the source, if this program sends the requests.
+    pub client: Option<String>,
     /// The companies, if the file of the source lists them.
     pub companies: Vec<CompanyFile>,
 }
@@ -112,6 +114,7 @@ struct SourceFile {
     first_quarter: Option<Quarter>,
     script: ScriptState,
     file_ending: Option<String>,
+    client: Option<String>,
     pipeline: Pipeline,
     #[serde(default)]
     datasets: Vec<DatasetFile>,
@@ -211,6 +214,7 @@ fn definition(
         script: file.script,
         pipeline,
         file_ending: file.file_ending,
+        client: file.client,
         datasets: file.datasets,
         companies: companies.company,
     })

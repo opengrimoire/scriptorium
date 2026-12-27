@@ -9,6 +9,8 @@ goal/
 .env.*
 !.env.example
 *.pem
+# The public certificate that the server of CNBV does not send.
+!/sources/cnbv/intermediate.pem
 *.key
 
 # Results of the build

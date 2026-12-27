@@ -163,7 +163,7 @@ pub struct Memory {
 }
 
 /// A run that works.
-pub struct Engine<'a, W, S> {
+pub struct Engine<'a, W, S: ?Sized> {
     /// The clock and the chance.
     pub world: &'a mut W,
     /// The script of the source.
@@ -182,7 +182,7 @@ pub struct Engine<'a, W, S> {
     pub memory: Memory,
 }
 
-impl<W: World, S: Script> Engine<'_, W, S> {
+impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
     /// Does the work, and records how it ended.
     ///
     /// # Errors

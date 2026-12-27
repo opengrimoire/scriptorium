@@ -115,6 +115,7 @@ fn adopt(folders: &Folders, records: &mut Records, run: &Run) -> Result<()> {
     let job = Job {
         target: target.clone(),
         report: listing.report,
+        received: listing.received,
     };
     let path = original_path(&definition, &job)?;
     let full = full_path(folders, &path);
