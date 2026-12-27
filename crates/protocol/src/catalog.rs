@@ -1,5 +1,7 @@
 //! What data exists, and in which state.
 
+use std::ops::Range;
+
 use jiff::Timestamp;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
@@ -33,6 +35,35 @@ impl Catalog {
             .filter(|region| region.source == source)
             .flat_map(|region| &region.companies)
             .find(|company| company.id == id)
+    }
+
+    /// Returns the state of a quarter of a company, or none if there is nothing to say about it.
+    #[must_use]
+    pub fn state(&self, region: &Region, company: &Company, quarter: Quarter) -> Option<CellState> {
+        company.state(quarter).or_else(|| {
+            self.unlisted(region)
+                .filter(|quarters| quarters.contains(&quarter))
+                .map(|_| CellState::Unlisted)
+        })
+    }
+
+    /// Returns the quarters of a region that its source can have, and whose list nobody asked for. They go from the
+    /// first quarter of the source to the first known report of the region.
+    #[must_use]
+    pub fn unlisted(&self, region: &Region) -> Option<Range<Quarter>> {
+        let source = self
+            .sources
+            .iter()
+            .find(|source| source.id == region.source)?;
+        let first = source.first_quarter?;
+        let known = region
+            .companies
+            .iter()
+            .flat_map(|company| &company.reports)
+            .map(|report| report.quarter)
+            .min()?;
+        let quarters = first..known;
+        (!quarters.is_empty()).then_some(quarters)
     }
 }
 
@@ -115,6 +146,8 @@ pub enum CellState {
     Absent,
     /// The company did not send it yet.
     Expected,
+    /// Nobody asked the source for the list of these years.
+    Unlisted,
 }
 
 /// How far a report got.
@@ -180,6 +213,9 @@ pub struct Source {
     pub name: Localized,
     /// Page of the source for people.
     pub site: String,
+    /// First quarter that the source can have, if its lists are not here from the start.
+    #[serde(default)]
+    pub first_quarter: Option<Quarter>,
     /// What the script can do now.
     pub script: ScriptState,
     /// The steps of the script.
@@ -275,5 +311,59 @@ mod tests {
         assert_eq!(state("2025-Q2"), Some(CellState::Absent));
         assert_eq!(state("2025-Q4"), Some(CellState::Expected));
         assert_eq!(state("2026-Q1"), None);
+    }
+
+    #[test]
+    fn quarters_before_the_first_list_of_a_region_are_unlisted() {
+        let quarter = |text: &str| text.parse::<Quarter>().expect("a quarter");
+        let company = |id: &str, first: &str| Company {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            ticker: id.to_owned(),
+            reports: vec![report(first)],
+            next: None,
+        };
+        let text = Localized {
+            en: String::new(),
+            es: String::new(),
+        };
+        // An older collector does not send the first quarter.
+        let mut source: Source = serde_json::from_value(serde_json::json!({
+            "id": "s", "name": text, "site": "", "script": "planned",
+            "pipeline": {
+                "group": text, "group_by": "company", "steps": [],
+                "shortest_wait": 1.0, "wait": { "from": 1.0, "to": 1.0 }, "rest": null,
+            },
+            "last_request": null, "refusals": [], "since_rest": 0,
+        }))
+        .expect("a source");
+        let region = Region {
+            id: "r".to_owned(),
+            name: text,
+            source: "s".to_owned(),
+            companies: vec![company("a", "2016-Q1"), company("b", "2017-Q1")],
+        };
+        let catalog = |source: &Source| Catalog {
+            regions: vec![region.clone()],
+            sources: vec![source.clone()],
+            datasets: vec![],
+            disk: None,
+            problems: vec![],
+        };
+        assert_eq!(catalog(&source).unlisted(&region), None);
+        source.first_quarter = Some(quarter("2011-Q1"));
+        let catalog = catalog(&source);
+        let state = |company: usize, text: &str| {
+            catalog.state(&region, &region.companies[company], quarter(text))
+        };
+        assert_eq!(state(0, "2010-Q4"), None);
+        assert_eq!(state(0, "2011-Q1"), Some(CellState::Unlisted));
+        assert_eq!(state(1, "2015-Q4"), Some(CellState::Unlisted));
+        assert_eq!(
+            state(0, "2016-Q1"),
+            Some(CellState::Report(ReportState::Checked))
+        );
+        // The list of the region has this quarter, and it shows no report of this company.
+        assert_eq!(state(1, "2016-Q1"), None);
     }
 }

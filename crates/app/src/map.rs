@@ -5,11 +5,11 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
-    Point, Render, Role, ScrollEvent, ScrollStrategy, SharedString, Styled, Subscription, Task,
-    TextAlign, TextRun, Toggled, UniformListScrollHandle, Window, anchored, canvas, deferred, div,
-    point, prelude::*, px, quad, size, uniform_list,
+    AnyElement, App, BorderStyle, Bounds, Context, DispatchPhase, Entity, EventEmitter,
+    FocusHandle, Focusable, HitboxBehavior, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement, Pixels, Point, Render, Role, ScrollEvent, ScrollStrategy,
+    SharedString, Styled, Subscription, Task, TextAlign, TextRun, Toggled, UniformListScrollHandle,
+    Window, anchored, canvas, deferred, div, point, prelude::*, px, quad, size, uniform_list,
 };
 use jiff::Zoned;
 use scriptorium_protocol::{
@@ -21,7 +21,7 @@ use crate::cells::{paint_cell, sample};
 use crate::choice::Choice;
 use crate::grid::{Cell, Columns, Direction, Grid, Row, company_of, is_late};
 use crate::language::{QUARTERS, REPORTS, language, texts};
-use crate::scroll::Scrollbar;
+use crate::scroll::{Extent, Scrollbar};
 use crate::store::Store;
 use crate::theme::{ROOT, theme, u};
 use crate::ui::{
@@ -36,11 +36,13 @@ const DATES: f32 = 92.0;
 const SELECTED: f32 = 128.0;
 /// Space above and below a quarter.
 const CELL_MARGIN: f32 = 3.0;
+/// Height of the place of the scrollbar of the years.
+const YEARS_BAR: f32 = 12.0;
 /// Quarters that one step of the wheel moves.
 const WHEEL_STEP: f32 = 40.0;
 
 /// All the states, in the order of the legend.
-pub const STATES: [CellState; 7] = [
+pub const STATES: [CellState; 8] = [
     CellState::Report(ReportState::Available),
     CellState::Report(ReportState::Saved),
     CellState::Report(ReportState::Read),
@@ -48,6 +50,7 @@ pub const STATES: [CellState; 7] = [
     CellState::Report(ReportState::Published),
     CellState::Absent,
     CellState::Expected,
+    CellState::Unlisted,
 ];
 
 /// Where the map wants to go.
@@ -56,6 +59,34 @@ pub enum MapEvent {
     Open(ReportKey),
     /// The person wants to see some quarters, and to get the ones that are missing.
     Choose(Choice),
+}
+
+/// Gives the wheel to the map before the list of rows can use it, because Shift makes it go sideways.
+fn sideways_wheel(cx: &Context<MapView>) -> impl IntoElement + use<> {
+    let map = cx.weak_entity();
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && hitbox.should_handle_scroll(window) {
+                    // The map can be gone, and then there is nothing to move.
+                    let _ = map.update(cx, |map, cx| {
+                        // Another quarter comes under the pointer.
+                        map.set_hover(None, cx);
+                        map.scrolled(event, window, cx);
+                    });
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+/// A number of quarters, to multiply it with a width.
+#[allow(clippy::cast_precision_loss)]
+fn length(quarters: usize) -> f32 {
+    quarters as f32
 }
 
 /// Where the quarters were drawn the last time.
@@ -459,10 +490,11 @@ impl MapView {
         }
         if let Some(Drawn { columns, .. }) = self.drawn.get() {
             let range = columns.range();
+            let hidden = self.grid.quarters().saturating_sub(range.end);
             if cell.quarter < range.start {
-                self.hidden += range.start - cell.quarter;
+                self.hidden = hidden + range.start - cell.quarter;
             } else if cell.quarter >= range.end {
-                self.hidden = self.hidden.saturating_sub(cell.quarter + 1 - range.end);
+                self.hidden = hidden.saturating_sub(cell.quarter + 1 - range.end);
             }
         }
     }
@@ -472,13 +504,16 @@ impl MapView {
         let delta = event.delta.pixel_delta(window.line_height());
         let sideways = if event.modifiers.shift && delta.x == px(0.0) {
             delta.y
-        } else {
+        } else if delta.x.abs() > delta.y.abs() {
             delta.x
+        } else {
+            // The list of rows uses this one.
+            return;
         };
         let Some(drawn) = self.drawn.get() else {
             return;
         };
-        let most = self.grid.quarters() - drawn.columns.visible;
+        let most = self.grid.quarters().saturating_sub(drawn.columns.visible);
         if sideways == px(0.0) || most == 0 {
             return;
         }
@@ -519,9 +554,11 @@ impl Render for MapView {
             .relative()
             .px(u(20.0))
             .pt(u(12.0))
+            .child(sideways_wheel(cx))
             .child(self.legend(cx))
             .child(self.years(cx))
             .child(self.rows(cx))
+            .child(self.years_bar(cx))
             .child(Scrollbar::of_list("map-bar", &self.list))
             .children(self.tooltip(cx))
     }
@@ -607,6 +644,42 @@ impl MapView {
             )
     }
 
+    /// The scrollbar of the years. Its place is always there.
+    fn years_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let drawn = self.drawn.clone();
+        let quarters = self.grid.quarters();
+        let measure = move || {
+            let Drawn { columns, scale, .. } = drawn.get()?;
+            let width = |quarters: usize| length(quarters) * columns.pitch * scale;
+            Some(Extent {
+                visible: width(columns.visible),
+                range: width(quarters.saturating_sub(columns.visible)),
+                scrolled: width(columns.first),
+            })
+        };
+        let map = cx.weak_entity();
+        let scroll_to = move |scrolled: f32, cx: &mut App| {
+            // The map can be gone, and then there is nothing to move.
+            let _ = map.update(cx, |map, cx| {
+                if let Some(Drawn { columns, scale, .. }) = map.drawn.get() {
+                    let most = quarters.saturating_sub(columns.visible);
+                    // It is a small number that is not negative.
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let first = (scrolled / (columns.pitch * scale)).round() as usize;
+                    map.hidden = most.saturating_sub(first);
+                    cx.notify();
+                }
+            });
+        };
+        div()
+            .relative()
+            .flex_none()
+            .h(u(YEARS_BAR))
+            .ml(u(NAMES))
+            .mr(u(DATES))
+            .child(Scrollbar::of_steps("years-bar", measure, scroll_to).horizontal())
+    }
+
     fn years(&self, cx: &App) -> impl IntoElement + use<> {
         let colors = theme(cx);
         let grid = self.grid.clone();
@@ -671,9 +744,6 @@ impl MapView {
             .min_h_0()
             .rounded(u(6.0))
             .on_key_down(cx.listener(Self::key_pressed))
-            .on_scroll(cx.listener(|this, event, window, cx| {
-                this.scrolled(event, window, cx);
-            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.released(cx)),
@@ -873,7 +943,7 @@ impl MapView {
                     lines.push((language.day(next.day).into(), false));
                 }
             }
-            CellState::Absent => {}
+            CellState::Absent | CellState::Unlisted => {}
         }
         Some(lines)
     }

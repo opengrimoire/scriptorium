@@ -1,6 +1,7 @@
 //! Where each quarter of each company is on the map. Nothing here draws.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use jiff::civil::Date;
 use scriptorium_protocol::{Catalog, CellState, Company, Quarter, Region};
@@ -48,22 +49,30 @@ impl Grid {
     /// Reads the catalog.
     pub fn new(catalog: &Catalog) -> Self {
         let companies = || catalog.regions.iter().flat_map(|region| &region.companies);
+        let unlisted = || {
+            catalog
+                .regions
+                .iter()
+                .filter_map(|region| catalog.unlisted(region))
+        };
         let quarters = || {
-            companies().flat_map(|company| {
-                company
-                    .reports
-                    .iter()
-                    .map(|report| report.quarter)
-                    .chain(company.next.as_ref().map(|next| next.quarter))
-            })
+            companies()
+                .flat_map(|company| {
+                    company
+                        .reports
+                        .iter()
+                        .map(|report| report.quarter)
+                        .chain(company.next.as_ref().map(|next| next.quarter))
+                })
+                .chain(unlisted().map(|quarters| quarters.start))
         };
         let (Some(first), Some(last)) = (quarters().min(), quarters().max()) else {
             return Self::default();
         };
         let count = distance(first, last) + 1;
-        let all = |company: &Company| {
+        let all = |region: &Region, company: &Company| {
             (0..count)
-                .map(|index| company.state(after(first, index)))
+                .map(|index| catalog.state(region, company, after(first, index)))
                 .collect()
         };
         let mut rows = Vec::new();
@@ -81,7 +90,13 @@ impl Grid {
             states: catalog
                 .regions
                 .iter()
-                .map(|region| region.companies.iter().map(all).collect())
+                .map(|region| {
+                    region
+                        .companies
+                        .iter()
+                        .map(|company| all(region, company))
+                        .collect()
+                })
                 .collect(),
         }
     }
@@ -237,8 +252,8 @@ fn after(first: Quarter, index: usize) -> Quarter {
 
 /// Space between two years.
 const YEAR_GAP: f32 = 4.0;
-/// Narrowest and widest quarter.
-const PITCH: (f32, f32) = (10.0, 24.0);
+/// Narrowest and widest quarter. The map has more than 30 years, so it scrolls before the quarters are hard to press.
+const PITCH: (f32, f32) = (16.0, 24.0);
 
 /// Where the quarters are in a row. All the lengths are at the usual text size.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -300,7 +315,7 @@ impl Columns {
     }
 
     /// The visible quarters.
-    pub fn range(&self) -> std::ops::Range<usize> {
+    pub fn range(&self) -> Range<usize> {
         self.first..self.first + self.visible
     }
 
@@ -345,6 +360,8 @@ impl Columns {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scriptorium_protocol::ReportState;
+
     use crate::samples::catalog;
 
     fn cell(region: usize, company: usize, quarter: usize) -> Cell {
@@ -365,6 +382,25 @@ mod tests {
             grid.between(cell(0, 1, grid.quarters() - 1), cell(0, 0, 0))
         );
         assert!(grid.between(cell(0, 0, 0), cell(1, 0, 0)).is_empty());
+    }
+
+    #[test]
+    fn the_map_starts_where_a_source_can_start() {
+        let mut catalog = catalog();
+        let known = Grid::new(&catalog);
+        catalog.sources[1].first_quarter = known.quarter(0).and_then(|first| first.plus(-3));
+        let grid = Grid::new(&catalog);
+        assert_eq!(grid.quarters(), known.quarters() + 3);
+        assert_eq!(grid.state(cell(0, 0, 0)), None);
+        assert_eq!(grid.state(cell(1, 0, 0)), Some(CellState::Unlisted));
+        assert_eq!(
+            grid.state(cell(1, 0, 4)),
+            Some(CellState::Report(ReportState::Available))
+        );
+        assert_eq!(
+            grid.start(),
+            known.start().map(|start| cell(0, 0, start.quarter + 3))
+        );
     }
 
     #[test]

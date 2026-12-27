@@ -7,7 +7,7 @@ use gpui::{
     Styled, Subscription, UniformListScrollHandle, Window, div, prelude::*, uniform_list,
 };
 use scriptorium_protocol::{
-    Catalog, CellState, Order, Quarter, Report, ReportState, RunId, SourceId, Target,
+    Catalog, CellState, Order, Quarter, Report, ReportState, RunId, ScriptState, SourceId, Target,
 };
 
 use crate::assets::Icon;
@@ -63,8 +63,12 @@ fn lines(catalog: &Catalog, choice: &Choice) -> Vec<Line> {
         .targets
         .iter()
         .filter_map(|target| {
+            let region = catalog
+                .regions
+                .iter()
+                .find(|region| region.source == choice.source)?;
             let company = catalog.company(&choice.source, &target.company)?;
-            let state = company.state(target.quarter)?;
+            let state = catalog.state(region, company, target.quarter)?;
             let line = |state, report| Line {
                 company_id: company.id.clone(),
                 company: company.name.clone().into(),
@@ -161,10 +165,17 @@ impl ChoiceView {
             self.lines = Rc::new(lines);
         }
         if !self.continues {
-            let has_work = self
-                .lines
-                .iter()
-                .any(|line| line.state == CellState::Report(ReportState::Available));
+            // Another program gets the reports of some sources, so there is nothing to plan here.
+            let is_elsewhere = self.store.read(cx).catalog().is_some_and(|catalog| {
+                catalog.sources.iter().any(|source| {
+                    source.id == self.choice.source && source.script == ScriptState::Elsewhere
+                })
+            });
+            let has_work = !is_elsewhere
+                && self
+                    .lines
+                    .iter()
+                    .any(|line| line.state == CellState::Report(ReportState::Available));
             let source = has_work.then(|| self.choice.source.clone());
             let targets = self
                 .choice

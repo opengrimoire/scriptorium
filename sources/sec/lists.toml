@@ -1,0 +1,21 @@
+# What the lists of reports of the SEC do not say, or say wrong.
+
+# Companies that sent the reports before the one in the list of Finance Grimoire. `until` is the last filing date.
+#
+# Alphabet replaced Google Inc. on 2015-10-02. Google Inc. sent more reports after that day, for its bonds.
+predecessor = [
+  { company = "googl", cik = 1288776, until = "2015-10-02" },
+]
+
+# Reports with a wrong period in the list, usually the day on which the company sent them. `listed` is what the list
+# says, and a report with another value there is not changed. `period` comes from the fiscal calendar of the company
+# and from the reports before and after, not from the document.
+period = [
+  { report = "0001045810-07-000045", listed = "2007-08-22", period = "2007-07-29" },
+  { report = "0001045810-07-000053", listed = "2007-11-21", period = "2007-10-28" },
+  { report = "0001045810-08-000011", listed = "2008-03-21", period = "2008-01-27" },
+  { report = "0001045810-08-000020", listed = "2008-08-21", period = "2008-07-27" },
+  { report = "0001045810-08-000030", listed = "2008-12-01", period = "2008-10-26" },
+  { report = "0000104169-09-000006", listed = "2009-04-01", period = "2009-01-31" },
+  { report = "0001193125-09-100081", listed = "2008-03-28", period = "2009-03-28" },
+]

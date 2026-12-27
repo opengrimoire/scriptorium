@@ -142,6 +142,7 @@ The app takes these options and remembers them:
 The collector also has commands of its own:
 
 - `scriptorium-collector import-cnbv <list> <first quarter>` reads a list of reports that the maintainer already has.
+- `scriptorium-collector import-sec <folder>` reads the lists of the SEC that the maintainer already has, with one folder for each SEC number, as in `~/.local/share/scriptorium/lists/sec/`. It needs the companies of Finance Grimoire. `sources/sec/lists.toml` has the corrections of these lists.
 - `scriptorium-collector note-refusal <source> <time> <detail>` records a refusal that happened outside the program.
 
 The data is in `~/.local/share/scriptorium/` and the configuration in `~/.config/scriptorium/`. `SCRIPTORIUM_DATA` and `SCRIPTORIUM_CONFIG` replace them. The setting `finance_grimoire` in `collector.toml` is the folder with the data of the United States, and the collector only reads it.

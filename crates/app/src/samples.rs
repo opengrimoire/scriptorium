@@ -61,6 +61,7 @@ pub fn catalog() -> Catalog {
         id: id.to_owned(),
         name: text(id),
         site: "Invented".to_owned(),
+        first_quarter: None,
         script: ScriptState::Working,
         pipeline: Pipeline {
             group: text("Company"),

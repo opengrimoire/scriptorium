@@ -7,6 +7,8 @@ use std::path::Path;
 use jiff::Timestamp;
 use scriptorium_protocol::Quarter;
 
+use crate::edgar::{Notes, reports};
+use crate::grimoire::Grimoire;
 use crate::plan::find_source;
 use crate::records::{Listing, Records};
 use crate::{Error, Result};
@@ -112,6 +114,39 @@ pub fn cnbv(records: &mut Records, path: &Path, from: Quarter) -> Result<usize> 
         .collect();
     records.add_listings("cnbv", &listings)?;
     Ok(listings.len())
+}
+
+/// What an import of the SEC added.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FromSec {
+    /// Reports with a place on the map.
+    pub reports: usize,
+    /// Reports that the lists show without a period, so they have no place.
+    pub without_period: usize,
+}
+
+/// Adds the reports in the lists of the SEC, for the companies of Finance Grimoire.
+///
+/// `folder` has the pages that Finance Grimoire does not have, in a folder for each number of the SEC.
+///
+/// # Errors
+///
+/// Fails if a page of a list is missing or has a wrong form. Then nothing is added.
+pub fn sec(records: &mut Records, grimoire: &Grimoire, folder: &Path) -> Result<FromSec> {
+    let folders = [grimoire.from_sec(), folder.to_owned()];
+    let notes = Notes::tracked()?;
+    let mut listings = Vec::new();
+    let mut without_period = 0;
+    for (company, filers) in grimoire.filers()? {
+        let found = reports(&folders, &company, &filers, &notes)?;
+        without_period += found.without_period.len();
+        listings.extend(found.listings);
+    }
+    records.add_listings("sec", &listings)?;
+    Ok(FromSec {
+        reports: listings.len(),
+        without_period,
+    })
 }
 
 /// Adds a refusal that happened before this program existed.

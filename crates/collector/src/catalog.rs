@@ -1,6 +1,6 @@
 //! Puts together what every source has.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use jiff::civil::Date;
@@ -15,7 +15,7 @@ use crate::files::count_parts;
 use crate::folders::Folders;
 use crate::grimoire::Grimoire;
 use crate::plan::since_rest;
-use crate::records::Records;
+use crate::records::{Listing, Original, Records};
 use crate::{Error, Result};
 
 /// A company sends the report of a quarter on nearly the same weekday of the next year.
@@ -48,7 +48,9 @@ pub fn build(
                             Err(error) => problems.push(unreadable(&error)),
                         }
                     }
-                    grimoire.companies()
+                    grimoire
+                        .companies()
+                        .and_then(|companies| with_lists(companies, definition.id, records))
                 }
             }
         } else {
@@ -102,6 +104,7 @@ fn source(definition: Definition, records: &Records, now: Timestamp) -> Result<S
         id: definition.id.to_owned(),
         name: definition.name,
         site: definition.site,
+        first_quarter: definition.first_quarter,
         script: definition.script,
         last_request: pace.map(|pace| pace.last_request),
         refusals: records.refusals(definition.id)?,
@@ -120,29 +123,10 @@ fn listed(definition: &Definition, records: &Records) -> Result<Vec<Company>> {
     let mut reports: HashMap<String, Vec<Report>> = HashMap::new();
     for listing in records.listings(definition.id)? {
         let original = originals.remove(&listing.report);
-        let day = listing.received.get(..10).unwrap_or_default();
-        let sent: Date = day
-            .parse()
-            .map_err(Error::form(format!("the day {day:?}")))?;
-        reports.entry(listing.company).or_default().push(Report {
-            id: listing.report,
-            quarter: listing.quarter,
-            state: if original.is_some() {
-                ReportState::Saved
-            } else {
-                ReportState::Available
-            },
-            form: None,
-            title: Some(listing.title),
-            period_end: None,
-            sent,
-            address: listing
-                .address
-                .or_else(|| original.as_ref().map(|original| original.address.clone())),
-            size: original.as_ref().map(|original| original.bytes),
-            checksum: original.as_ref().map(|original| original.checksum.clone()),
-            script: original.map(|original| original.script),
-        });
+        reports
+            .entry(listing.company.clone())
+            .or_default()
+            .push(report(listing, original)?);
     }
     if reports.is_empty() {
         return Ok(Vec::new());
@@ -161,6 +145,70 @@ fn listed(definition: &Definition, records: &Records) -> Result<Vec<Company>> {
             }
         })
         .collect())
+}
+
+fn report(listing: Listing, original: Option<Original>) -> Result<Report> {
+    let day = listing.received.get(..10).unwrap_or_default();
+    let sent: Date = day
+        .parse()
+        .map_err(Error::form(format!("the day {day:?}")))?;
+    Ok(Report {
+        id: listing.report,
+        quarter: listing.quarter,
+        state: if original.is_some() {
+            ReportState::Saved
+        } else {
+            ReportState::Available
+        },
+        form: None,
+        title: Some(listing.title),
+        period_end: None,
+        sent,
+        address: listing
+            .address
+            .or_else(|| original.as_ref().map(|original| original.address.clone())),
+        size: original.as_ref().map(|original| original.bytes),
+        checksum: original.as_ref().map(|original| original.checksum.clone()),
+        script: original.map(|original| original.script),
+    })
+}
+
+/// Adds the reports that only the lists of a source have to the companies of another program.
+fn with_lists(
+    mut companies: Vec<Company>,
+    source: &str,
+    records: &Records,
+) -> Result<Vec<Company>> {
+    let mut listings: HashMap<String, Vec<Listing>> = HashMap::new();
+    for listing in records.listings(source)? {
+        listings
+            .entry(listing.company.clone())
+            .or_default()
+            .push(listing);
+    }
+    for company in &mut companies {
+        let known: HashSet<String> = company
+            .reports
+            .iter()
+            .map(|report| report.id.clone())
+            .collect();
+        for listing in listings.remove(&company.id).unwrap_or_default() {
+            if !known.contains(&listing.report) {
+                let report = report(listing, None)?;
+                // These lists have the form of a report where others have a title.
+                company.reports.push(Report {
+                    form: report.title,
+                    title: None,
+                    ..report
+                });
+            }
+        }
+        company
+            .reports
+            .sort_by(|a, b| (a.quarter, a.sent, &a.id).cmp(&(b.quarter, b.sent, &b.id)));
+        company.next = expected(&company.reports);
+    }
+    Ok(companies)
 }
 
 /// Says when the next report probably comes. The first report of the same quarter one year before gives the day.
@@ -194,4 +242,54 @@ pub fn disk(folder: &Path) -> Option<Disk> {
 #[must_use]
 pub fn disk(_: &Path) -> Option<Disk> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::civil::date;
+
+    use super::*;
+
+    #[test]
+    fn a_list_only_adds_the_reports_that_the_other_program_does_not_have() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut records = Records::open(&folder.path().join("records.db")).unwrap();
+        let listing = |report: &str, quarter: &str| Listing {
+            report: report.to_owned(),
+            company: "alfa".to_owned(),
+            quarter: quarter.parse().unwrap(),
+            received: "2015-05-01".to_owned(),
+            title: "10-Q".to_owned(),
+            address: None,
+            rank: 1,
+        };
+        records
+            .add_listings(
+                "sec",
+                &[listing("old", "2015-Q1"), listing("new", "2015-Q2")],
+            )
+            .unwrap();
+        let checked = Report {
+            state: ReportState::Checked,
+            sent: date(2015, 8, 1),
+            ..report(listing("new", "2015-Q2"), None).unwrap()
+        };
+        let company = Company {
+            id: "alfa".to_owned(),
+            name: "Alfa".to_owned(),
+            ticker: "A".to_owned(),
+            next: None,
+            reports: vec![checked.clone()],
+        };
+        let found = with_lists(vec![company], "sec", &records).unwrap();
+        let [old, new] = &found[0].reports[..] else {
+            panic!("two reports were expected");
+        };
+        assert_eq!(
+            (old.id.as_str(), old.state),
+            ("old", ReportState::Available)
+        );
+        assert_eq!((old.form.as_deref(), &old.title), (Some("10-Q"), &None));
+        assert_eq!(*new, checked);
+    }
 }

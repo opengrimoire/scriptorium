@@ -4,7 +4,9 @@ use std::io::{stdin, stdout};
 use std::process::ExitCode;
 
 use jiff::Timestamp;
+use scriptorium_collector::config::Settings;
 use scriptorium_collector::folders::Folders;
+use scriptorium_collector::grimoire::Grimoire;
 use scriptorium_collector::records::Records;
 use scriptorium_collector::{Error, Result, import, serve, work};
 
@@ -14,6 +16,7 @@ Use: scriptorium-collector <command>
   serve [--practice]                      Answer the app over standard input and output.
   work [--practice]                       Follow the plan in standard input. Only `serve` uses it.
   import-cnbv <list.tsv> <first quarter>  Add the reports that an earlier search found.
+  import-sec <folder>                     Add the reports in the lists of the SEC that are in a folder.
   note-refusal <source> <time> <detail>   Add a refusal that happened before this program existed.
 ";
 
@@ -40,6 +43,19 @@ fn run(arguments: &[&str]) -> Result<()> {
             let from = from.parse().map_err(Error::form("the first quarter"))?;
             let count = import::cnbv(&mut records()?, list.as_ref(), from)?;
             println!("{count} reports");
+            Ok(())
+        }
+        ["import-sec", folder] => {
+            let settings = Settings::read(&Folders::of_person(false)?.settings())?;
+            let grimoire = settings
+                .finance_grimoire
+                .map(Grimoire::new)
+                .ok_or_else(|| Error::NotFound("the setting finance_grimoire".to_owned()))?;
+            let added = import::sec(&mut records()?, &grimoire, folder.as_ref())?;
+            println!(
+                "{} reports, and {} without a period",
+                added.reports, added.without_period
+            );
             Ok(())
         }
         ["note-refusal", source, time, detail] => {
