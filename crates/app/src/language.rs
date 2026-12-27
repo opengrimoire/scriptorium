@@ -371,6 +371,8 @@ texts! {
     // Pipelines.
     each: "Each", "Cada";
     each_report: "Each report", "Cada reporte";
+    waits: "Waits", "Esperas";
+    fixed_wait_help: "The same time before each request. The minimum protects the server and cannot be lower.", "El mismo tiempo antes de cada solicitud. El mínimo protege al servidor y no puede ser menor.";
     before_request: "Before each request", "Antes de cada solicitud";
     rest_every: "Rest every", "Descanso cada";
     stops_if: "Stops if", "Se detiene si";
