@@ -3,7 +3,7 @@
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use scriptorium_protocol::{Localized, Pipeline, Quarter, ScriptState, Seconds};
+use scriptorium_protocol::{Each, Localized, Pipeline, Quarter, ScriptState, Seconds};
 
 use crate::{Error, Result};
 
@@ -235,6 +235,14 @@ fn within(limit: Limit, mut pipeline: Pipeline) -> std::result::Result<Pipeline,
     {
         return Err("the rests have no sense");
     }
+    let session = pipeline.cost(Each::Session).requests;
+    if pipeline.session.is_some() != (session > 0) {
+        return Err("a session needs its step, and the step needs a session");
+    }
+    let shortest_unit = session.saturating_add(pipeline.together(u32::MAX));
+    if pipeline.session.is_some() && pipeline.rest.is_some_and(|rest| shortest_unit > rest.every) {
+        return Err("a session with one report must fit between two rests");
+    }
     if pipeline
         .steps
         .iter()
@@ -277,15 +285,15 @@ mod tests {
     }
 
     #[test]
-    fn all_of_mexico_needs_1394_requests_and_about_22_hours() {
+    fn all_of_mexico_needs_1410_requests_and_about_22_hours() {
         let pipeline = find("cnbv").pipeline;
         let work = Work {
             groups: 110,
             reports: 428,
         };
-        let estimate = pipeline.estimate(work, pipeline.wait, 0);
-        assert_eq!(estimate.requests, 1394);
-        assert!((21.0..23.0).contains(&(estimate.usual / 3600.0)));
+        let estimate = pipeline.estimate(&work.even(), pipeline.wait, 0);
+        assert_eq!(estimate.requests, 1410);
+        assert!((22.0..23.0).contains(&(estimate.usual / 3600.0)));
     }
 
     #[test]

@@ -21,6 +21,9 @@ pub struct Pipeline {
     pub wait: Wait,
     /// The long pauses, if there are any.
     pub rest: Option<Rest>,
+    /// How long the source remembers us between two requests, if it does. After a longer pause, the run starts a new
+    /// session and searches again.
+    pub session: Option<Seconds>,
 }
 
 /// What puts two reports in the same group.
@@ -140,6 +143,8 @@ pub struct Step {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StepKind {
+    /// Opens the first page of the source, as a session needs.
+    Open,
     /// Asks the source which reports it has.
     Search,
     /// Asks for the address of a report.
@@ -160,7 +165,10 @@ impl StepKind {
     /// Tells whether the step sends a request to the source.
     #[must_use]
     pub fn is_request(self) -> bool {
-        matches!(self, Self::Search | Self::Link | Self::Page | Self::File)
+        matches!(
+            self,
+            Self::Open | Self::Search | Self::Link | Self::Page | Self::File
+        )
     }
 }
 
@@ -168,6 +176,8 @@ impl StepKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Each {
+    /// Once at the start, and again after a long pause.
+    Session,
     /// Once for a group of reports.
     Group,
     /// Once for each report.
@@ -181,6 +191,21 @@ pub struct Work {
     pub groups: u32,
     /// Reports.
     pub reports: u32,
+}
+
+impl Work {
+    /// Returns the reports of each group, as if all the groups had the same number.
+    #[must_use]
+    pub fn even(self) -> Vec<u32> {
+        let up_to = |group: u32| {
+            let reports =
+                u64::from(self.reports) * u64::from(group) / u64::from(self.groups.max(1));
+            u32::try_from(reports).unwrap_or(u32::MAX)
+        };
+        (0..self.groups)
+            .map(|group| up_to(group + 1) - up_to(group))
+            .collect()
+    }
 }
 
 /// The requests and the time that some work needs.
@@ -214,43 +239,149 @@ impl Pipeline {
         }
     }
 
-    /// Estimates some work.
+    /// Returns what all the steps of one kind need, each time that they happen.
+    #[must_use]
+    pub fn cost(&self, each: Each) -> Cost {
+        self.requests()
+            .filter(|step| step.each == each)
+            .fold(Cost::default(), |cost, step| Cost {
+                requests: cost.requests.saturating_add(step.requests),
+                waits: cost
+                    .waits
+                    .saturating_add(step.requests.saturating_mul(step.wait_times)),
+            })
+    }
+
+    /// Returns the requests of a group that no rest should divide. The source forgets a search during a rest, so the
+    /// whole group stays together. A group that is too large for that keeps its search and one report together.
+    #[must_use]
+    pub fn together(&self, reports: u32) -> u32 {
+        let [session, group, report] =
+            [Each::Session, Each::Group, Each::Report].map(|each| self.cost(each).requests);
+        let all = group.saturating_add(report.saturating_mul(reports));
+        let fits = self
+            .rest
+            .is_none_or(|rest| session.saturating_add(all) <= rest.every);
+        if fits {
+            all
+        } else {
+            group.saturating_add(report)
+        }
+    }
+
+    /// Tells whether a rest must come before requests that belong together. It can only make a rest earlier.
+    #[must_use]
+    pub fn rests_before(&self, since_rest: u32, requests: u32) -> bool {
+        self.rest
+            .is_some_and(|rest| since_rest > 0 && since_rest.saturating_add(requests) > rest.every)
+    }
+
+    /// Estimates the work of some groups, from the number of reports of each one.
     ///
     /// `since_rest` is the number of requests since the last rest, which also counts earlier runs. The time counts the
-    /// waits. The answers of the source take little time compared with them.
+    /// waits. The answers of the source take little time compared with them. A long review can need one more session,
+    /// and the estimate cannot know it.
     #[must_use]
-    pub fn estimate(&self, work: Work, wait: Wait, since_rest: u32) -> Estimate {
+    pub fn estimate(&self, groups: &[u32], wait: Wait, since_rest: u32) -> Estimate {
         let wait = self.allowed(wait);
-        let mut requests = 0_u32;
-        // The usual waits that all the steps together need.
-        let mut waits = 0_u32;
-        for step in self.requests() {
-            let times = match step.each {
-                Each::Group => work.groups,
-                Each::Report => work.reports,
-            };
-            let times = times.saturating_mul(step.requests);
-            requests = requests.saturating_add(times);
-            waits = waits.saturating_add(times.saturating_mul(step.wait_times));
+        let mut tally = Tally {
+            pipeline: self,
+            since_rest,
+            is_open: self.session.is_none(),
+            cost: Cost::default(),
+            rests: 0,
+        };
+        for reports in groups {
+            tally.group(*reports);
         }
-        let rests = self
-            .rest
-            .filter(|rest| rest.every > 0 && requests > 0)
-            .map_or(0, |rest| {
-                (since_rest.min(rest.every).saturating_add(requests) - 1) / rest.every
-            });
+        let Tally { cost, rests, .. } = tally;
         let time = |of_wait: fn(Wait) -> f64| {
-            f64::from(waits) * of_wait(wait)
+            f64::from(cost.waits) * of_wait(wait)
                 + self
                     .rest
                     .map_or(0.0, |rest| f64::from(rests) * of_wait(rest.wait))
         };
         Estimate {
-            requests,
+            requests: cost.requests,
             rests,
             shortest: time(|wait| wait.from.as_f64()),
             usual: time(|wait| f64::midpoint(wait.from.as_f64(), wait.to.as_f64())),
             longest: time(|wait| wait.to.as_f64()),
+        }
+    }
+}
+
+/// Requests, and the usual waits before them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cost {
+    /// Requests to the source.
+    pub requests: u32,
+    /// The usual waits that all of them need.
+    pub waits: u32,
+}
+
+/// Counts what a run sends, in the order of the run.
+struct Tally<'a> {
+    pipeline: &'a Pipeline,
+    since_rest: u32,
+    /// Whether the source knows us. A source without sessions always does.
+    is_open: bool,
+    cost: Cost,
+    rests: u32,
+}
+
+impl Tally<'_> {
+    fn group(&mut self, reports: u32) {
+        self.start(self.pipeline.together(reports));
+        self.send(Each::Group);
+        for _ in 0..reports {
+            let next = self.pipeline.cost(Each::Report).requests;
+            if self.pipeline.session.is_some() && self.pipeline.rests_before(self.since_rest, next)
+            {
+                self.start(next);
+                self.send(Each::Group);
+            }
+            self.send(Each::Report);
+        }
+    }
+
+    /// Rests if the next requests need it, and opens a session if there is none.
+    fn start(&mut self, next: u32) {
+        if self.pipeline.session.is_none() {
+            return;
+        }
+        let session = if self.is_open {
+            0
+        } else {
+            self.pipeline.cost(Each::Session).requests
+        };
+        if self
+            .pipeline
+            .rests_before(self.since_rest, next.saturating_add(session))
+        {
+            self.rest();
+        }
+        if !self.is_open {
+            self.send(Each::Session);
+            self.is_open = true;
+        }
+    }
+
+    fn rest(&mut self) {
+        self.rests = self.rests.saturating_add(1);
+        self.since_rest = 0;
+        self.is_open = self.pipeline.session.is_none();
+    }
+
+    fn send(&mut self, each: Each) {
+        let cost = self.pipeline.cost(each);
+        self.cost.requests = self.cost.requests.saturating_add(cost.requests);
+        self.cost.waits = self.cost.waits.saturating_add(cost.waits);
+        for _ in 0..cost.requests {
+            if self.pipeline.rests_before(self.since_rest, 1) {
+                self.rest();
+            }
+            self.since_rest = self.since_rest.saturating_add(1);
         }
     }
 }
@@ -289,6 +420,7 @@ mod tests {
             },
             group_by: GroupBy::CompanyYear,
             steps: vec![
+                step(StepKind::Open, Each::Session, 1),
                 step(StepKind::Search, Each::Group, 2),
                 step(StepKind::Link, Each::Report, 1),
                 step(StepKind::Page, Each::Report, 1),
@@ -301,6 +433,7 @@ mod tests {
                 every: 100,
                 wait: wait(720, 1080),
             }),
+            session: Some(Seconds::whole(600)),
         }
     }
 
@@ -310,10 +443,14 @@ mod tests {
             groups: 110,
             reports: 428,
         };
-        let estimate = pipeline().estimate(work, wait(30, 60), 0);
-        assert_eq!((estimate.requests, estimate.rests), (1394, 13));
-        let hours = |seconds: f64| (seconds / 360.0).round() / 10.0;
-        assert_eq!(hours(estimate.usual), 22.1);
+        let groups = work.even();
+        assert_eq!((groups.len(), groups.iter().sum::<u32>()), (110, 428));
+        let estimate = pipeline().estimate(&groups, wait(30, 60), 0);
+        // 110 searches, 428 times 3, and one session at the start and after each rest.
+        assert_eq!(estimate.requests, 110 + 1284 + 1 + estimate.rests);
+        assert_eq!(estimate.rests, 15);
+        let hours = estimate.usual / 3600.0;
+        assert!((22.0..23.0).contains(&hours), "{hours}");
         assert!(estimate.shortest < estimate.usual && estimate.usual < estimate.longest);
     }
 
@@ -322,26 +459,33 @@ mod tests {
         let pipeline = pipeline();
         assert_eq!(pipeline.allowed(wait(1, 2)), wait(30, 30));
         assert_eq!(pipeline.allowed(wait(40, 20)), wait(40, 40));
-        let work = Work {
-            groups: 0,
-            reports: 1,
-        };
-        assert!((pipeline.estimate(work, wait(0, 0), 0).usual - 90.0).abs() < 1e-9);
+        // The first page, the search with its double wait, and the three requests of the report.
+        assert!((pipeline.estimate(&[1], wait(0, 0), 0).usual - 180.0).abs() < 1e-9);
     }
 
     #[test]
-    fn earlier_requests_bring_the_rest_closer() {
-        let work = Work {
-            groups: 1,
-            reports: 3,
+    fn a_rest_never_divides_a_group() {
+        let pipeline = pipeline();
+        let of = |groups: &[u32], since| {
+            let estimate = pipeline.estimate(groups, wait(30, 60), since);
+            (estimate.requests, estimate.rests)
         };
-        let rests = |since| pipeline().estimate(work, wait(30, 60), since).rests;
+        // One session, one search and nine requests.
+        assert_eq!([0, 89].map(|since| of(&[3], since)), [(11, 0), (11, 0)]);
+        assert_eq!([90, 100].map(|since| of(&[3], since)), [(11, 1), (11, 1)]);
+        // The second group opens a session again after the rest.
+        assert_eq!(of(&[3, 3], 80), (22, 1));
+        assert_eq!(of(&[], 100), (0, 0));
+        // 40 reports do not fit between two rests, so the rests come between reports, with a new search.
+        assert_eq!(of(&[40], 0), (2 + 120 + 2, 1));
+    }
+
+    #[test]
+    fn a_source_without_sessions_rests_after_any_request() {
+        let mut pipeline = pipeline();
+        pipeline.session = None;
+        pipeline.steps.remove(0);
+        let rests = |since| pipeline.estimate(&[3], wait(30, 60), since).rests;
         assert_eq!([0, 90, 91, 100].map(rests), [0, 0, 1, 1]);
-        assert_eq!(
-            pipeline()
-                .estimate(Work::default(), wait(30, 60), 100)
-                .rests,
-            0
-        );
     }
 }

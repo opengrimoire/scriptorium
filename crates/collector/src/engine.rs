@@ -21,33 +21,61 @@ use crate::{Error, Result};
 /// Longest time between two looks at the commands of the person.
 const LOOK: Duration = Duration::from_secs(1);
 
+/// Most requests of one step for one report. A script that asks for more has an error.
+const MOST_OF_A_STEP: u32 = 100;
+
+/// The place of a request in the work.
+#[derive(Clone, Copy, Debug)]
+pub struct Call<'a> {
+    /// The step.
+    pub step: StepKind,
+    /// The group of reports.
+    pub group: &'a Group,
+    /// The report, if the step is about one.
+    pub job: Option<&'a Job>,
+    /// Requests that this step already sent for the same thing.
+    pub sent: u32,
+}
+
 /// The part of a run that knows one source.
 ///
-/// The engine sends one request for each step of the pipeline that is a request.
+/// The engine waits before each request, records it, and only then lets the script send it. A script never sends two
+/// requests for one call, and never sends one again.
 pub trait Script {
-    /// Returns the address of the next request.
+    /// Returns the address of the next request of a step, or none if the step has all that it needs.
     ///
     /// # Errors
     ///
     /// Fails if an earlier answer did not give it.
-    fn address(&self, step: StepKind, group: &Group, job: Option<&Job>) -> Result<String>;
+    fn address(&mut self, call: &Call<'_>) -> Result<Option<String>>;
 
-    /// Sends one request, and checks its answer.
-    fn ask(&mut self, step: StepKind, group: &Group, job: Option<&Job>) -> Reaction;
+    /// Sends one request to that address, and checks its answer.
+    fn ask(&mut self, call: &Call<'_>, address: &str) -> Reaction;
+
+    /// Looks inside a file that is already saved. A problem stops the run, and the file stays.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file is not the report that the run wanted.
+    fn check(&mut self, _job: &Job, _content: &[u8]) -> std::result::Result<(), Problem> {
+        Ok(())
+    }
 
     /// Runs when a file is complete and does not have its final name yet.
     fn naming_file(&mut self) {}
 }
 
 /// What came back from a source.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reaction {
     /// Status, if there was an answer.
     pub status: Option<u16>,
-    /// Size of the answer.
-    pub bytes: u64,
-    /// The content, if it is what the script expects.
-    pub result: std::result::Result<Vec<u8>, Problem>,
+    /// The headers of the answer, one in each line.
+    pub headers: String,
+    /// The content, also if it is not what the script expects.
+    pub content: Vec<u8>,
+    /// What is wrong, if something is.
+    pub problem: Option<Problem>,
 }
 
 /// Why a run must stop.
@@ -125,6 +153,15 @@ impl From<Error> for Halt {
 
 type Step<T> = std::result::Result<T, Halt>;
 
+/// What a run remembers between two requests.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Memory {
+    /// Whether the source has an open session of this run.
+    is_open: bool,
+    /// When the last rest of this run ended.
+    rested: Option<Timestamp>,
+}
+
 /// A run that works.
 pub struct Engine<'a, W, S> {
     /// The clock and the chance.
@@ -141,6 +178,8 @@ pub struct Engine<'a, W, S> {
     pub prepared: &'a Prepared,
     /// Number of the run.
     pub run: RunId,
+    /// What the engine knows about the source. A run starts with nothing.
+    pub memory: Memory,
 }
 
 impl<W: World, S: Script> Engine<'_, W, S> {
@@ -169,15 +208,12 @@ impl<W: World, S: Script> Engine<'_, W, S> {
 
     fn follow(&mut self) -> Step<()> {
         let prepared = self.prepared;
-        let steps = &prepared.definition.pipeline.steps;
         let mut left = prepared.plan.work.reports;
         for group in &prepared.groups {
-            for (number, step) in (0_u16..).zip(steps) {
-                if step.each == Each::Group && step.kind.is_request() {
-                    self.request(number, group, None)?;
-                }
-            }
-            for job in &group.jobs {
+            let mut searched = false;
+            for (done, job) in group.jobs.iter().enumerate() {
+                self.make_ready(group, searched, group.jobs.len() - done)?;
+                searched = true;
                 self.report(group, job)?;
                 left = left.saturating_sub(1);
                 if prepared.plan.order.review && left > 0 {
@@ -188,47 +224,98 @@ impl<W: World, S: Script> Engine<'_, W, S> {
         Ok(())
     }
 
+    /// Makes sure that the source knows the search of a group. After a long pause, it opens a session and searches
+    /// again, because the source could have forgotten both.
+    fn make_ready(&mut self, group: &Group, searched: bool, reports: usize) -> Step<()> {
+        let pipeline = &self.prepared.definition.pipeline;
+        let mut searched = searched;
+        if let Some(session) = pipeline.session {
+            let quiet = self.pace()?.map_or(i64::MAX, |pace| {
+                self.world.now().as_millisecond() - pace.last_request.as_millisecond()
+            });
+            // A clock that went back tells nothing, so the session counts as forgotten.
+            self.memory.is_open &= (0..=i64::from(session.as_millis())).contains(&quiet);
+            let reports = u32::try_from(reports).unwrap_or(u32::MAX);
+            let next = if self.memory.is_open && searched {
+                pipeline.cost(Each::Report).requests
+            } else if self.memory.is_open {
+                pipeline.together(reports)
+            } else {
+                pipeline
+                    .together(reports)
+                    .saturating_add(pipeline.cost(Each::Session).requests)
+            };
+            let since = since_rest(pipeline, self.pace()?, self.world.now());
+            if pipeline.rests_before(since, next) {
+                self.rest(None)?;
+            }
+            if !self.memory.is_open {
+                self.steps(Each::Session, group, None)?;
+                self.memory.is_open = true;
+                searched = false;
+            }
+        }
+        if !searched {
+            self.steps(Each::Group, group, None)?;
+        }
+        Ok(())
+    }
+
     fn report(&mut self, group: &Group, job: &Job) -> Step<()> {
+        self.steps(Each::Report, group, Some(job))
+    }
+
+    /// Does all the steps of one kind, in their order.
+    fn steps(&mut self, each: Each, group: &Group, job: Option<&Job>) -> Step<()> {
         let prepared = self.prepared;
         let mut file = None;
         for (number, step) in (0_u16..).zip(&prepared.definition.pipeline.steps) {
-            if step.each == Each::Group {
+            if step.each != each {
                 continue;
             }
             if step.kind.is_request() {
-                let (address, content) = self.request(number, group, Some(job))?;
-                if step.kind == StepKind::File {
-                    file = Some((address, content));
+                let mut call = Call {
+                    step: step.kind,
+                    group,
+                    job,
+                    sent: 0,
+                };
+                while let Some(answer) = self.request(number, &call)? {
+                    call.sent += 1;
+                    if step.kind == StepKind::File {
+                        file = Some(answer);
+                    }
                 }
             } else if step.kind == StepKind::Save {
-                let (address, content) = file
-                    .take()
-                    .ok_or_else(|| Error::form("the pipeline")("it saves before it has a file"))?;
+                let (Some(job), Some((address, content))) = (job, file.take()) else {
+                    return Err(Error::form("the pipeline")("it saves before it has a file").into());
+                };
                 self.save(job, address, &content)?;
+                self.script.check(job, &content).map_err(Halt::Stop)?;
             }
         }
         Ok(())
     }
 
-    /// Waits, records a request, sends it, and records its answer.
-    fn request(
-        &mut self,
-        number: u16,
-        group: &Group,
-        job: Option<&Job>,
-    ) -> Step<(String, Vec<u8>)> {
+    /// Waits, records a request, sends it, and records its answer. Returns none if the step needs no other request.
+    fn request(&mut self, number: u16, call: &Call<'_>) -> Step<Option<(String, Vec<u8>)>> {
         let definition = &self.prepared.definition;
         let step = &definition.pipeline.steps[usize::from(number)];
-        let target = job.map(|job| &job.target);
+        let target = call.job.map(|job| &job.target);
+        let Some(address) = self.script.address(call)? else {
+            return Ok(None);
+        };
+        if call.sent >= MOST_OF_A_STEP {
+            return Err(Error::form("the script")("a step asks for too much").into());
+        }
         self.look(false)?;
-        let rested = self.wait(step.wait_times, target)?;
+        let since = self.wait(step.wait_times, target)?;
         if is_full(self.folders, self.settings) {
             return Err(Halt::Stop(Problem {
                 reason: StopReason::Disk,
                 detail: "there is too little free space".to_owned(),
             }));
         }
-        let address = self.script.address(step.kind, group, job)?;
         let event = Event::Request {
             step: number,
             address: address.clone(),
@@ -237,49 +324,82 @@ impl<W: World, S: Script> Engine<'_, W, S> {
             self.run,
             definition.id,
             self.world.now(),
-            rested + 1,
+            since + 1,
             target,
             &event,
         )?;
         self.power()?;
         let start = Instant::now();
-        let reaction = self.script.ask(step.kind, group, job);
+        let mut reaction = self.script.ask(call, &address);
         let millis = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.power()?;
         if let Some(status) = reaction.status {
             let event = Event::Answer {
                 status,
-                bytes: reaction.bytes,
+                bytes: reaction.content.len() as u64,
                 millis,
             };
             self.records
                 .note_answer(self.run, definition.id, self.world.now(), target, &event)?;
             self.power()?;
         }
-        match reaction.result {
-            Ok(content) => Ok((address, content)),
-            Err(problem) => Err(Halt::Stop(problem)),
+        match reaction.problem.take() {
+            None => Ok(Some((address, reaction.content))),
+            Some(problem) => Err(Halt::Stop(self.keep(problem, &address, &reaction))),
         }
+    }
+
+    /// Saves an answer that the script does not accept, so that a person can see it without another request.
+    fn keep(&self, mut problem: Problem, address: &str, reaction: &Reaction) -> Problem {
+        let Some(status) = reaction.status else {
+            return problem;
+        };
+        let folder = self
+            .folders
+            .unexpected()
+            .join(self.prepared.definition.id)
+            .join(self.run.to_string());
+        let head = format!("{address}\n{status}\n{}", reaction.headers);
+        let kept = write_new(&folder.join("answer"), &reaction.content, || Ok(()))
+            .and_then(|()| write_new(&folder.join("headers.txt"), head.as_bytes(), || Ok(())));
+        if let Err::<(), Error>(error) = kept {
+            problem.detail = format!("{} ({error})", problem.detail);
+        }
+        problem
+    }
+
+    /// Returns when the source got its last request. A rest of this run also counts.
+    fn pace(&self) -> Result<Option<Pace>> {
+        let pace = self.records.pace(self.prepared.definition.id)?;
+        Ok(match (pace, self.memory.rested) {
+            (Some(pace), Some(rested)) if rested >= pace.last_request => Some(Pace {
+                last_request: rested,
+                since_rest: 0,
+            }),
+            _ => pace,
+        })
+    }
+
+    /// Takes a long pause. The usual wait comes after it.
+    fn rest(&mut self, target: Option<&Target>) -> Step<()> {
+        if let Some(rest) = self.prepared.definition.pipeline.rest {
+            let millis = u64::from(self.world.random(rest.wait)?);
+            self.pause(millis, true, target)?;
+            self.memory.rested = Some(self.world.now());
+            self.memory.is_open = false;
+        }
+        Ok(())
     }
 
     /// Waits until the next request can go out. Returns the requests since the last rest.
     fn wait(&mut self, times: u32, target: Option<&Target>) -> Step<u32> {
-        let definition = &self.prepared.definition;
-        let mut pace = self.records.pace(definition.id)?;
-        let mut since = since_rest(&definition.pipeline, pace, self.world.now());
-        if let Some(rest) = definition.pipeline.rest
-            && since >= rest.every
-        {
-            let millis = u64::from(self.world.random(rest.wait)?);
-            self.pause(millis, true, target)?;
-            since = 0;
-            // The usual wait comes after the rest.
-            pace = Some(Pace {
-                last_request: self.world.now(),
-                since_rest: 0,
-            });
+        let pipeline = &self.prepared.definition.pipeline;
+        if pipeline.rests_before(since_rest(pipeline, self.pace()?, self.world.now()), 1) {
+            self.rest(target)?;
         }
-        let wait = definition.pipeline.allowed(self.prepared.plan.order.wait);
+        let pace = self.pace()?;
+        let since = since_rest(pipeline, pace, self.world.now());
+        let wait = pipeline.allowed(self.prepared.plan.order.wait);
         let wait = Seconds::millis(self.world.random(wait)?);
         let left = left_to_wait(pace, wait, times, self.world.now());
         if left > 0 {

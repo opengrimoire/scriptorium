@@ -6,8 +6,8 @@ use std::time::Duration;
 use jiff::civil::Date;
 use scriptorium_protocol::{Practice, Quarter, StepKind, StopReason};
 
-use crate::engine::{Problem, Reaction, Script};
-use crate::plan::{Group, Job, find_source};
+use crate::engine::{Call, Problem, Reaction, Script};
+use crate::plan::{Job, find_source};
 use crate::records::{Listing, Records};
 use crate::{Error, Result};
 
@@ -98,22 +98,23 @@ impl PracticeScript {
 }
 
 impl Script for PracticeScript {
-    fn address(&self, step: StepKind, group: &Group, job: Option<&Job>) -> Result<String> {
+    fn address(&mut self, call: &Call<'_>) -> Result<Option<String>> {
         let site = "https://example.invalid";
-        Ok(match (step, job) {
+        Ok((call.sent == 0).then(|| match (call.step, call.job) {
             (StepKind::File, Some(job)) => format!("{site}/files/{}.json", job.report),
             (_, Some(job)) => format!("{site}/reports/{}", job.report),
+            (StepKind::Open, None) => site.to_owned(),
             (_, None) => format!(
                 "{site}/search?company={}&year={}",
-                group.company,
-                group.year.as_deref().unwrap_or_default()
+                call.group.company,
+                call.group.year.as_deref().unwrap_or_default()
             ),
-        })
+        }))
     }
 
-    fn ask(&mut self, step: StepKind, group: &Group, job: Option<&Job>) -> Reaction {
+    fn ask(&mut self, call: &Call<'_>, address: &str) -> Reaction {
         thread::sleep(self.answer);
-        if step == StepKind::Page {
+        if call.step == StepKind::Page {
             self.pages += 1;
             let trouble = match self.practice {
                 Practice::Refusal => Some((403, StopReason::Refused, "The request is blocked.")),
@@ -127,26 +128,22 @@ impl Script for PracticeScript {
             {
                 return Reaction {
                     status: Some(status),
-                    bytes: detail.len() as u64,
-                    result: Err(Problem {
+                    content: detail.as_bytes().to_vec(),
+                    problem: Some(Problem {
                         reason,
                         detail: detail.to_owned(),
                     }),
+                    ..Reaction::default()
                 };
             }
         }
-        let content = match (step, job) {
-            (StepKind::File, Some(job)) => content(job),
-            (_, Some(job)) => format!("page of {}", job.report).into_bytes(),
-            (_, None) => {
-                let reports: Vec<_> = group.jobs.iter().map(|job| job.report.as_str()).collect();
-                reports.join("\n").into_bytes()
-            }
-        };
         Reaction {
             status: Some(200),
-            bytes: content.len() as u64,
-            result: Ok(content),
+            content: match (call.step, call.job) {
+                (StepKind::File, Some(job)) => content(job),
+                _ => format!("The page {address}\n").into_bytes(),
+            },
+            ..Reaction::default()
         }
     }
 

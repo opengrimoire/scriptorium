@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use scriptorium_protocol::{Failure, FailureKind, Plan, Reply, RunId};
 
 use crate::config::Settings;
-use crate::engine::{Engine, RealWorld};
+use crate::engine::{Engine, Memory, RealWorld};
 use crate::folders::Folders;
 use crate::plan::{Prepared, prepare};
 use crate::practice::{self, PracticeScript};
@@ -113,6 +113,7 @@ fn follow(folders: &Folders, mut run: Started) -> Result<()> {
         settings: &run.settings,
         prepared: &run.prepared,
         run: run.id,
+        memory: Memory::default(),
     }
     .work()
 }

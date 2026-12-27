@@ -5,8 +5,8 @@ use gpui::{
     Styled, Subscription, Task, Window, div, prelude::*,
 };
 use scriptorium_protocol::{
-    Ask, Estimate, Failure, FailureKind, Order, Plan, Practice, Reply, RunId, ScriptState, Seconds,
-    Source, Target, Wait,
+    Ask, Failure, FailureKind, Order, Plan, Practice, Reply, RunId, ScriptState, Seconds, Source,
+    Target, Wait,
 };
 
 use crate::assets::Icon;
@@ -266,13 +266,6 @@ fn other_answer() -> Failure {
     }
 }
 
-/// How long the plan takes.
-fn estimate(plan: &Plan, source: &Source) -> Estimate {
-    source
-        .pipeline
-        .estimate(plan.work, plan.order.wait, plan.since_rest)
-}
-
 /// The next wait after a press of a stepper, always inside the limits of the source.
 fn stepped(wait: Wait, shortest: Seconds, is_from: bool, up: bool) -> Wait {
     let step = Seconds::whole(if shortest >= LONG_WAIT {
@@ -446,7 +439,7 @@ fn question(
 fn facts(plan: Option<&Plan>, source: &Source, cx: &App) -> impl IntoElement + use<> {
     let texts = texts(cx);
     let language = language(cx);
-    let estimate = plan.map(|plan| estimate(plan, source));
+    let estimate = plan.map(|plan| plan.estimate(&source.pipeline));
     let number = |number: Option<u32>| number.map(|number| group(u64::from(number)));
     let known = |text: Option<String>| text.unwrap_or_default();
     let time = estimate.map(|time| {

@@ -80,6 +80,12 @@ impl Folders {
         self.data.join("originals")
     }
 
+    /// Answers that no script understood. They help to find what changed without another request.
+    #[must_use]
+    pub fn unexpected(&self) -> PathBuf {
+        self.data.join("unexpected")
+    }
+
     /// The lock of a source. The process that holds it is the only one that can ask the source.
     #[must_use]
     pub fn lock(&self, source: &str) -> PathBuf {

@@ -14,6 +14,16 @@ group = { en = "company and year", es = "empresa y año" }
 group_by = "company_year"
 wait = { from = 30, to = 60 }
 rest = { every = 100, wait = { from = 720, to = 1080 } }
+# A run opens a new session after a rest, and after any other pause longer than these seconds.
+session = 600
+
+[[pipeline.steps]]
+kind = "open"
+each = "session"
+requests = 1
+wait_times = 1
+name = { en = "Open", es = "Abrir" }
+detail = { en = "Opens the page of the search, which gives the fields that each search needs. After a long pause, it does it again and repeats the search.", es = "Abre la página de la búsqueda, que da los campos que necesita cada búsqueda. Después de una pausa larga, lo hace otra vez y repite la búsqueda." }
 
 [[pipeline.steps]]
 kind = "search"

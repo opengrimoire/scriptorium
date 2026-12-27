@@ -102,12 +102,14 @@ pub fn prepare(
         groups: count(groups.len()),
         reports: count(wanted.len()),
     };
+    let sizes = groups.iter().map(|group| count(group.jobs.len())).collect();
     let blocked = blocked(folders, settings, records, &definition, work)?;
     let plan = Plan {
         fingerprint: fingerprint(&order, work, already_here)?,
         since_rest: since_rest(&definition.pipeline, records.pace(definition.id)?, now),
         order,
         work,
+        groups: sizes,
         already_here,
         blocked,
     };
