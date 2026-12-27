@@ -20,7 +20,7 @@ use crate::language::{Language, REQUESTS, Texts, group, language, size, texts};
 use crate::scroll::{Area, Scrollbar};
 use crate::store::Store;
 use crate::theme::{Theme, theme, u};
-use crate::ui::{Button, Look, ROW, TOOLTIP_DELAY, TextStyles, in_the_middle, warning};
+use crate::ui::{Button, Look, ROW, TOOLTIP_DELAY, TextStyles, in_the_middle, sentence, warning};
 
 /// Width of the list of runs.
 const LIST: f32 = 248.0;
@@ -348,7 +348,7 @@ impl RunsView {
             .filter(|_| run.state == RunState::Review)
             .and_then(|target| report_of(catalog.as_deref()?, &source, target));
         let detail = self.log.iter().rev().find_map(|entry| match &entry.event {
-            Event::Stopped { detail, .. } => detail.clone(),
+            Event::Stopped { detail, .. } => detail.as_deref().map(sentence),
             _ => None,
         });
         let interrupted = run.state
@@ -588,9 +588,10 @@ fn describe(
         Event::Skipped { kind } => (texts.skipped.to_owned(), Some(kind.clone())),
         Event::ReviewAsked => (texts.review_asked.to_owned(), None),
         Event::Accepted => (texts.accepted.to_owned(), None),
-        Event::Stopped { reason, detail } => {
-            (texts.stop_reason(*reason).to_owned(), detail.clone())
-        }
+        Event::Stopped { reason, detail } => (
+            texts.stop_reason(*reason).to_owned(),
+            detail.as_deref().map(sentence),
+        ),
         Event::Finished => (texts.finished.to_owned(), None),
     }
 }

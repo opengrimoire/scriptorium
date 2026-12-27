@@ -28,7 +28,8 @@ use crate::store::{Link, Store, StoreEvent};
 use crate::theme::{Appearance, Percent, ROOT, ZOOMS, apply, font, set_text_size, theme, u};
 use crate::ui::{
     Button, Late, Look, POPUP_EDGE, POPUP_SPACE, SMALL_CONTROL, Side, TOOLTIP_DELAY, TextStyles,
-    focus_next_inside, focus_previous_inside, help, icon, large_dialog, popup, question, tooltip,
+    focus_next_inside, focus_previous_inside, help, icon, large_dialog, popup, question, sentence,
+    tooltip,
 };
 
 actions!(
@@ -1123,7 +1124,7 @@ impl Shell {
                     LinkProblem::Version { .. } => (texts.other_version, String::new()),
                     LinkProblem::Ended(detail) => (
                         texts.disconnected,
-                        format!("{} {detail}", texts.disconnected_help),
+                        format!("{} {}", texts.disconnected_help, sentence(detail)),
                     ),
                 };
                 (text, detail, true)
@@ -1132,7 +1133,7 @@ impl Shell {
                 let problem = store.catalog()?.problems.first()?;
                 let (text, detail) = match problem {
                     Problem::HalfWritten { .. } => (texts.half_written, String::new()),
-                    Problem::Unreadable { detail } => (texts.unreadable, detail.clone()),
+                    Problem::Unreadable { detail } => (texts.unreadable, sentence(detail)),
                 };
                 (text, detail, false)
             }

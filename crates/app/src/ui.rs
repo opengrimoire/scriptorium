@@ -870,6 +870,21 @@ pub fn popup(
         )
 }
 
+/// The text as a sentence: a capital letter at the start and a period at the end. An error starts in lowercase, because it can continue another text.
+pub fn sentence(text: &str) -> String {
+    let text = text.trim();
+    let mut rest = text.chars();
+    let Some(first) = rest.next() else {
+        return String::new();
+    };
+    let end = if text.ends_with(['.', '!', '?']) {
+        ""
+    } else {
+        "."
+    };
+    first.to_uppercase().chain(rest).collect::<String>() + end
+}
+
 /// A problem in a sentence.
 pub fn warning(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
@@ -900,6 +915,24 @@ mod tests {
 
     use super::*;
     use crate::theme::{Appearance, apply};
+
+    #[test]
+    fn an_error_reads_as_a_sentence() {
+        let cases = [
+            ("the status is 500", "The status is 500."),
+            (
+                "the file is wrong. The file stays",
+                "The file is wrong. The file stays.",
+            ),
+            ("Ready.", "Ready."),
+            ("época", "Época."),
+            ("/data/facts.json: no space", "/data/facts.json: no space."),
+            ("", ""),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(sentence(text), expected);
+        }
+    }
 
     /// The size of a box in the space that GPUI gives to a tooltip.
     fn measure(

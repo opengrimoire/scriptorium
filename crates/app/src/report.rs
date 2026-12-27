@@ -24,7 +24,7 @@ use crate::store::{Answer, Link, Store};
 use crate::theme::{theme, u};
 use crate::ui::{
     Button, CLOSE_SPACE, PATIENCE, ROW, Status, TOOLTIP_DELAY, TextStyles, in_the_middle,
-    open_page, tooltip_with_title,
+    open_page, sentence, tooltip_with_title,
 };
 
 /// Width of the list of sections.
@@ -291,7 +291,7 @@ impl ReportView {
                         });
                     })),
                     Ok(false) => Copying::Nothing,
-                    Err(detail) => Copying::Failed(detail.into()),
+                    Err(detail) => Copying::Failed(sentence(&detail).into()),
                 };
                 cx.notify();
             });
