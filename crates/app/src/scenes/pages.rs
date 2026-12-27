@@ -1,4 +1,4 @@
-//! The pages of the sources, where a person can do the same steps by hand.
+//! The pages of the SEC and what all pages have, where a person can do the same steps by hand.
 //!
 //! A page keeps the colors of the real one in both themes, because a person must recognize it.
 
@@ -6,8 +6,8 @@ use gpui::{AnyElement, FontWeight, Hsla, IntoElement, ParentElement, Rgba, Style
 use serde::Deserialize;
 
 use super::{
-    APPEAR, INSIDE, LARGE, LINE, PRESS, Pen, RADIUS, REST, SIDE, SMALL, SavedFile, Stop, TRAVEL,
-    USUAL, appear, between, ease, nth, span,
+    APPEAR, Face, INSIDE, LARGE, LINE, PRESS, Pen, RADIUS, REST, SIDE, SavedFile, Stop, TRAVEL,
+    USUAL, appear, ease, nth, span,
 };
 use crate::assets::Icon;
 use crate::theme::Theme;
@@ -17,13 +17,11 @@ const TABS: f32 = 28.0;
 /// Height of its address.
 const ADDRESS: f32 = 32.0;
 /// Where its page starts.
-const PAGE: f32 = TABS + ADDRESS;
+pub(super) const PAGE: f32 = TABS + ADDRESS;
 /// Height of the bar with the name of the page.
 const BAR: f32 = 20.0;
 /// Where the content of the page starts.
 const TOP: f32 = PAGE + BAR;
-/// Space under the last line of a page.
-const BOTTOM: f32 = 6.0;
 /// Height of a button or a field.
 const CONTROL: f32 = 18.0;
 /// Width of the content, with the space around the text of a row.
@@ -35,25 +33,28 @@ const EACH: f32 = 180.0;
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Palette {
+    /// The font of the page, or the one of the app.
+    #[serde(default)]
+    pub font: Face,
     /// Behind the page, and its text.
     pub paper: Rgba,
     pub text: Rgba,
     /// The bar with the name of the page.
-    bar: Rgba,
-    on_bar: Rgba,
+    pub bar: Rgba,
+    pub on_bar: Rgba,
     /// The names of the columns.
-    head: Rgba,
+    pub head: Rgba,
     on_head: Rgba,
     /// Every second row of a table.
     pub stripe: Rgba,
     /// The line between two rows, and the edge of a field.
-    line: Rgba,
-    edge: Rgba,
-    link: Rgba,
+    pub line: Rgba,
+    pub edge: Rgba,
+    pub link: Rgba,
     button: Rgba,
     on_button: Rgba,
     /// Behind a form.
-    panel: Rgba,
+    pub panel: Rgba,
 }
 
 impl Pen {
@@ -66,11 +67,22 @@ impl Pen {
             rule: page.line.into(),
             ..Theme::light()
         };
-        Self { colors, ..self }
+        Self {
+            colors,
+            face: page.font,
+            ..self
+        }
     }
 
     /// A part with one color.
-    fn fill(self, x: f32, y: f32, width: f32, height: f32, color: impl Into<Hsla>) -> AnyElement {
+    pub(super) fn fill(
+        self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        color: impl Into<Hsla>,
+    ) -> AnyElement {
         self.at(x, y, width, height)
             .bg(color.into())
             .into_any_element()
@@ -97,15 +109,16 @@ impl Pen {
 /// The window of a browser with the bar of its page.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Browser {
+pub(super) struct Browser {
     tab: String,
-    address: String,
-    bar: String,
+    pub address: String,
+    /// The bar with the name of the page, if it is the first thing.
+    bar: Option<String>,
 }
 
 impl Browser {
     /// The browser follows the theme of the app, and its page does not.
-    fn draw(&self, page: &Palette, pen: Pen) -> Vec<AnyElement> {
+    pub(super) fn draw(&self, page: &Palette, pen: Pen) -> Vec<AnyElement> {
         let colors = pen.colors;
         let quiet = colors.text_2;
         let dots = (0..3).map(|index| {
@@ -148,13 +161,17 @@ impl Browser {
                 .rounded_b(pen.px(RADIUS.1))
                 .bg(page.paper)
                 .into_any_element(),
-            pen.fill(0.0, PAGE, INSIDE.0, BAR, page.bar),
-            pen.text(SIDE, PAGE + 1.0, INSIDE.0 - 2.0 * SIDE, self.bar.clone())
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(page.on_bar)
-                .into_any_element(),
         ];
         parts.extend(dots);
+        if let Some(bar) = &self.bar {
+            parts.push(pen.fill(0.0, PAGE, INSIDE.0, BAR, page.bar));
+            parts.push(
+                pen.text(SIDE, PAGE + 1.0, INSIDE.0 - 2.0 * SIDE, bar.clone())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(page.on_bar)
+                    .into_any_element(),
+            );
+        }
         parts
     }
 }
@@ -396,296 +413,5 @@ impl Contents {
             let text = if index == 3 { text.text_right() } else { text };
             text.into_any_element()
         })
-    }
-}
-
-/// The reports that a search found.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Found {
-    columns: [String; 3],
-    pub rows: Vec<[String; 3]>,
-    /// The row of the report of the example.
-    pub wanted: usize,
-}
-
-impl Found {
-    /// Where the columns start, and their width.
-    const COLUMNS: [(f32, f32); 3] = [(SIDE, 64.0), (84.0, 52.0), (140.0, 262.0)];
-
-    /// Where a row is.
-    fn row(top: f32, index: usize) -> f32 {
-        top + LINE + 1.0 + LINE * nth(index)
-    }
-
-    fn draw(&self, top: f32, page: &Palette, lit: f32, pen: Pen) -> Vec<AnyElement> {
-        let mut parts = vec![pen.fill(SIDE - 6.0, top, WIDE, LINE, page.head)];
-        parts.extend(
-            self.columns
-                .iter()
-                .zip(Self::COLUMNS)
-                .map(|(name, (x, width))| {
-                    pen.text(x, top, width, name.clone())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(page.on_head)
-                        .into_any_element()
-                }),
-        );
-        for (index, row) in self.rows.iter().enumerate() {
-            let y = Self::row(top, index);
-            if index == self.wanted {
-                parts.push(pen.light(SIDE - 6.0, y, WIDE, lit));
-            }
-            for (column, (cell, (x, width))) in row.iter().zip(Self::COLUMNS).enumerate() {
-                let color = if column == 2 { page.link } else { page.text };
-                parts.push(
-                    pen.text(x, y, width, cell.clone())
-                        .text_color(color)
-                        .into_any_element(),
-                );
-            }
-        }
-        parts
-    }
-}
-
-/// A page with a form, and the reports that it finds.
-#[derive(Debug, Deserialize)]
-pub(super) struct Form {
-    browser: Browser,
-    /// The name and the content of each field.
-    fields: [[String; 2]; 4],
-    button: String,
-    pub found: Found,
-}
-
-impl Form {
-    /// Behind the fields.
-    const PANEL: (f32, f32) = (TOP + 5.0, 72.0);
-    /// Where each field is, and its width.
-    const FIELDS: [(f32, f32, f32); 4] = [
-        (SIDE + 4.0, TOP + 6.0, 178.0),
-        (SIDE + 194.0, TOP + 6.0, 178.0),
-        (SIDE + 4.0, TOP + 40.0, 84.0),
-        (SIDE + 98.0, TOP + 40.0, 84.0),
-    ];
-    const BUTTON: (f32, f32, f32) = (SIDE + 194.0, TOP + 56.0, 90.0);
-    const TABLE_TOP: f32 = TOP + 83.0;
-    /// When the pointer arrives at the first field, and the time for each field.
-    const START: f32 = 700.0;
-    const FILL: f32 = 850.0;
-    /// How long the text of a field takes.
-    const TYPE: f32 = 260.0;
-    /// When the pointer arrives at the button.
-    const ARRIVE: f32 = Self::START + Self::FILL * 4.0;
-    /// When the answer comes, and when the report lights up.
-    const ANSWER: f32 = Self::ARRIVE + REST + PRESS + 400.0;
-    const LIGHT: f32 = Self::ANSWER + 600.0;
-
-    /// When the report is lit.
-    pub(super) const LENGTH: f32 = Self::LIGHT + APPEAR;
-
-    pub(super) fn draw(&self, page: &Palette, now: f32, pen: Pen) -> Vec<AnyElement> {
-        let mut parts = self.browser.draw(page, pen);
-        let pen = pen.on(page);
-        let (top, height) = Self::PANEL;
-        parts.push(pen.boxed((SIDE - 6.0, top, WIDE, height), page.panel, page.edge));
-        let mut stops = vec![Stop::rest((300.0, TOP + 130.0))];
-        for (index, ([name, content], (x, y, width))) in
-            self.fields.iter().zip(Self::FIELDS).enumerate()
-        {
-            let arrive = Self::START + Self::FILL * nth(index);
-            stops.push(Stop::write((x + width * 0.7, y + 25.0), arrive));
-            parts.push(
-                pen.text(x, y - 1.0, width, name.clone())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .into_any_element(),
-            );
-            let edge = if (arrive..arrive + Self::FILL).contains(&now) {
-                page.text
-            } else {
-                page.edge
-            };
-            parts.push(pen.boxed((x, y + 16.0, width, CONTROL - 1.0), page.paper, edge));
-            let written = span(now, arrive + PRESS, arrive + PRESS + Self::TYPE);
-            // The number of characters is small.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let count = (nth(content.chars().count()) * written).round() as usize;
-            let content: String = content.chars().take(count).collect();
-            parts.push(
-                pen.text(x + 5.0, y + 15.5, width - 8.0, content)
-                    .into_any_element(),
-            );
-        }
-        let (x, y, width) = Self::BUTTON;
-        parts.push(pen.boxed((x, y, width, CONTROL), page.button, page.edge));
-        parts.push(
-            pen.text(x, y, width, self.button.clone())
-                .text_center()
-                .text_color(page.on_button)
-                .into_any_element(),
-        );
-        stops.push(Stop::press((x + width * 0.8, y + 11.0), Self::ARRIVE));
-        if now >= Self::ANSWER {
-            let lit = appear(now, Self::LIGHT);
-            let rows = self.found.draw(0.0, page, lit, pen);
-            parts.push(pen.window(Self::TABLE_TOP, rows));
-        }
-        parts.extend(pen.pointer(&stops, now));
-        parts
-    }
-}
-
-/// The reports of a search, where a click asks for the address of one.
-#[derive(Debug, Deserialize)]
-pub(super) struct Link {
-    browser: Browser,
-    pub found: Found,
-    /// The name of the window that opens, and the address that it opens.
-    window: String,
-    address: String,
-}
-
-impl Link {
-    const TABLE_TOP: f32 = TOP + 6.0;
-    const WINDOW: (f32, f32, f32, f32) = (44.0, TOP + 86.0, INSIDE.0 - 88.0, 62.0);
-    const ARRIVE: f32 = 1100.0;
-    const OPEN: f32 = Self::ARRIVE + REST + PRESS + 300.0;
-    const LIGHT: f32 = Self::OPEN + 600.0;
-
-    /// When the address is lit.
-    pub(super) const LENGTH: f32 = Self::LIGHT + APPEAR;
-
-    pub(super) fn draw(&self, page: &Palette, now: f32, pen: Pen) -> Vec<AnyElement> {
-        let mut parts = self.browser.draw(page, pen);
-        let pen = pen.on(page);
-        let table = self.found.draw(0.0, page, 1.0, pen);
-        parts.push(pen.window(Self::TABLE_TOP, table));
-        let opened = appear(now, Self::OPEN);
-        if opened > 0.0 {
-            let (x, y, width, height) = Self::WINDOW;
-            let shade: Hsla = page.text.into();
-            parts.push(
-                pen.at(0.0, PAGE, INSIDE.0, INSIDE.1 - PAGE)
-                    .rounded_b(pen.px(RADIUS.1))
-                    .bg(shade.opacity(0.35 * opened))
-                    .into_any_element(),
-            );
-            let lit = appear(now, Self::LIGHT);
-            let line = y + 32.0;
-            let window = [
-                pen.boxed((x, y, width, height), page.paper, page.edge),
-                pen.fill(x + 1.0, y + 1.0, width - 2.0, 20.0, page.head),
-                pen.text(x + 10.0, y + 2.0, width - 20.0, self.window.clone())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(page.on_head)
-                    .into_any_element(),
-                pen.light(x + 6.0, line, width - 12.0, lit),
-                pen.text(x + 12.0, line, width - 40.0, self.address.clone())
-                    .into_any_element(),
-                pen.right(x + width - 24.0, line, lit),
-            ];
-            parts.push(
-                pen.at(0.0, 0.0, INSIDE.0, INSIDE.1)
-                    .opacity(opened)
-                    .children(window)
-                    .into_any_element(),
-            );
-        }
-        let row = Found::row(Self::TABLE_TOP, self.found.wanted);
-        let stops = [
-            Stop::rest((330.0, TOP + 150.0)),
-            Stop::press((Found::COLUMNS[2].0 + 110.0, row + 11.0), Self::ARRIVE),
-        ];
-        parts.extend(pen.pointer(&stops, now));
-        parts
-    }
-}
-
-/// The page of one report, where the script confirms what it is and finds its file.
-#[derive(Debug, Deserialize)]
-pub(super) struct Details {
-    browser: Browser,
-    pub parts: Vec<Part>,
-}
-
-/// Some lines of the page, under a name.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Part {
-    name: String,
-    pub rows: Vec<[String; 2]>,
-    /// The row that the script looks at.
-    pub wanted: usize,
-    /// The content of that row opens something.
-    #[serde(default)]
-    link: bool,
-}
-
-impl Details {
-    const TABLE_TOP: f32 = TOP + 5.0;
-    const VALUE: f32 = 178.0;
-    /// When the kind of the report lights up.
-    const FIRST: f32 = 700.0;
-    /// When the page moves, and when it stops.
-    const SCROLL: (f32, f32) = (1700.0, 2500.0);
-    /// When the file lights up.
-    const LAST: f32 = Self::SCROLL.1 + 300.0;
-
-    /// When the file is lit.
-    pub(super) const LENGTH: f32 = Self::LAST + APPEAR;
-
-    pub(super) fn draw(&self, page: &Palette, now: f32, pen: Pen) -> Vec<AnyElement> {
-        let mut parts = self.browser.draw(page, pen);
-        let pen = pen.on(page);
-        let count: usize = self.parts.iter().map(|part| part.rows.len() + 1).sum();
-        let space = INSIDE.1 - Self::TABLE_TOP - BOTTOM;
-        // The page stops at the start of a line.
-        let farthest = LINE * (nth(count) - space / LINE).ceil().max(0.0);
-        let mut y = between(
-            0.0,
-            -farthest,
-            ease(span(now, Self::SCROLL.0, Self::SCROLL.1)),
-        );
-        let mut lines = Vec::new();
-        for (index, part) in self.parts.iter().enumerate() {
-            let lit = appear(now, if index == 0 { Self::FIRST } else { Self::LAST });
-            lines.push(
-                pen.text(SIDE, y, 300.0, part.name.clone())
-                    .into_any_element(),
-            );
-            y += LINE;
-            for (index, [name, content]) in part.rows.iter().enumerate() {
-                let wanted = index == part.wanted;
-                if index > 0 {
-                    lines.push(pen.rule(SIDE - 6.0, y, WIDE));
-                }
-                if wanted {
-                    lines.push(pen.light(SIDE - 6.0, y, WIDE, lit));
-                    lines.push(pen.right(INSIDE.0 - SIDE - 12.0, y, lit));
-                }
-                lines.push(
-                    pen.text(SIDE, y, Self::VALUE - SIDE - 6.0, name.clone())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .into_any_element(),
-                );
-                let color = if wanted && part.link {
-                    page.link
-                } else {
-                    page.text
-                };
-                let width = INSIDE.0 - Self::VALUE - SIDE - 14.0;
-                lines.push(
-                    pen.text(Self::VALUE, y, width, content.clone())
-                        .text_size(pen.px(SMALL))
-                        .text_color(color)
-                        .into_any_element(),
-                );
-                y += LINE;
-            }
-        }
-        parts.push(pen.window(Self::TABLE_TOP, lines));
-        parts.extend(pen.pointer(&[Stop::rest((356.0, TOP + 100.0))], now));
-        parts
     }
 }

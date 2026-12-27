@@ -6,67 +6,114 @@ files = [
     { name = "477391.zip", size = 518960, checksum = "c08c3d5d53b6163672ac9464db6d6fb42681661f0676a90cf1bb3d4a8a36a08d" },
 ]
 
-# The colors of the real pages.
+# The font and the colors of the real pages. The site does not choose a font for its text, so a browser uses Times.
 [page]
+font = "serif"
 paper = "#ffffff"
 text = "#000000"
 bar = "#737373"
 on_bar = "#ffffff"
 head = "#dcdcdc"
 on_head = "#000000"
-stripe = "#fafafa"
-line = "#2f9194"
+stripe = "#f0f0f0"
+line = "#cfcfcf"
 edge = "#cccccc"
 link = "#5555ff"
-button = "#e4e4e4"
+button = "#e5e5e5"
 on_button = "#000000"
 panel = "#f5f5f5"
 
-# The dates of the table also have an hour, which has no space here.
 [steps.search]
 scene = "form"
-browser = { tab = "STIV Consultas Externas", address = "stivconsultasexternas.cnbv.gob.mx", bar = "Consulta Pública de Información" }
-fields = [
-    ["Emisora", "[WALMEX] Wal-Mart de México, S.A.B. de C.V."],
-    ["Tipo de Información", "Información Trimestral"],
-    ["Desde", "01/01/2026"],
-    ["Hasta", "31/12/2026"],
+browser = { tab = "STIV Consultas Externas", address = "stivconsultasexternas.cnbv.gob.mx/ConsultaInformacionEmisoras.aspx" }
+header = { government = "Gobierno de México", government_links = ["Trámites", "Gobierno"], office = "CNBV", office_links = ["Contacto", "Ayuda"] }
+bar = "Consulta Pública de Información"
+title = "Consulta de Información de Emisoras"
+notice = """
+El envío de información no implica certificación sobre la bondad de los valores, solvencia de
+la Emisora o sobre la exactitud o veracidad de la información contenida en los documentos
+enviados, ni convalida los actos que, en su caso, hubieren sido realizados en contravención de
+las leyes"""
+days = [
+    { label = "Desde", usual = "27/12/2026", written = "01/01/2026" },
+    { label = "Hasta", usual = "27/12/2026", written = "31/12/2026" },
 ]
+hint = "(dd/mm/aaaa)"
 button = "BUSCAR"
+viewer = "Ir a: Visor de Información Financiera XBRL"
+shown = ["Mostrar", "20", "registros"]
+loading = "Cargando…"
+footer = """
+Insurgentes Sur No. 1971  Col. Guadalupe Inn  C.P. 01020  México D.F.
+Centro de Atención a Usuarios Externo Tel. 1454-6808, horario de atención 9 - 18 hrs."""
+
+# The page has 385 companies. These are the first seven that it shows before the text and after each of its letters.
+[steps.search.company]
+label = "Emisora"
+written = "wal"
+items = [
+    "[ \u00a0 * \u00a0 ] Todas",
+    "[] Casa de Bolsa Santander, S.A. de C.V., Grupo Financiero Santander",
+    "[2443] Banca Afirme, S.A., I.B.M.",
+    "[2562] Casa de Bolsa Santander México, S.A. de C.V., Grupo F. Santander Mexicano",
+    "[2922] Nemak, S.A.",
+    "[3077] Consubanco, S.A., Institución de Banca Múltiple",
+    "[603] Casa de Bolsa Banorte, S.A. de C.V. Grupo Financiero Banorte",
+    "[BETTER] Betterware de México, S.A.P.I. de C.V.",
+    "[SPORT] Grupo Sports World, S.A.B. de C.V.",
+    "[VWBANK] Volkswagen Bank, S.A. Institucion de Banca Multiple",
+    "[VWLEASE] Volkswagen Leasing, S.A. de C.V.",
+    "[WALMEX] Wal-Mart de México, S.A.B. de C.V.",
+    "[WCAP] Leasing Operations de México, S. de R.L. de C.V.",
+]
+
+[steps.search.period]
+label = "Periodo"
+items = ["[ * ] Todos", "Último documento", "Últimos 6 meses", "Año en curso", "Hoy"]
+
+[steps.search.kind]
+label = "Tipo de Información"
+chosen = 4
+items = [
+    "[ * ] Todos",
+    "Eventos Relevantes",
+    "Eventos Corporativos",
+    "Información Anual",
+    "Información Trimestral",
+    "Información Mensual",
+    "Información de Accionistas",
+    "Avisos e Información al Mercado",
+    "Información que proporcionan las Instituciones Calificadoras de Valores.",
+]
 
 [steps.search.found]
+group = """
+Arrastre un encabezado en esta esta sección para agrupar por la columna elegida. Seleccione un
+encabezado para ordenar por la columna elegida."""
 columns = ["Fecha", "Emisora", "Asunto"]
 wanted = 2
 rows = [
-    ["27/10/2026", "WALMEX", "Instrumentos Financieros Derivados WALMEX 3T26"],
-    ["27/10/2026", "WALMEX", "Constancia trimestral WALMEX 3T26"],
-    ["27/10/2026", "WALMEX", "Información Financiera Trimestral WALMEX 3T26"],
-    ["22/07/2026", "WALMEX", "Instrumentos financieros Q2 2026"],
+    ["27/10/2026 03:21:00 p. m.", "WALMEX", "Instrumentos Financieros Derivados WALMEX\n3T26"],
+    ["27/10/2026 03:19:00 p. m.", "WALMEX", "Constancia trimestral WALMEX 3T26"],
+    ["27/10/2026 03:17:00 p. m.", "WALMEX", "Información Financiera Trimestral WALMEX 3T26"],
+    ["22/07/2026 03:11:00 p. m.", "WALMEX", "Instrumentos financieros Q2 2026"],
+    ["22/07/2026 03:09:00 p. m.", "WALMEX", "Constancia suscrita Q2 2026"],
+    ["22/07/2026 03:07:00 p. m.", "WALMEX", "Informaciín financiera 2Q 2026"],
+    ["28/04/2026 03:09:00 p. m.", "WALMEX", "Información instrumentos Financieros\nDerivados Q1 WALMEX"],
+    ["28/04/2026 03:08:00 p. m.", "WALMEX", "Constancia suscrita Q1 WALMEX"],
 ]
 
+# A click on the report opens it in a window of the same page.
 [steps.link]
 scene = "link"
-browser = { tab = "STIV Consultas Externas", address = "stivconsultasexternas.cnbv.gob.mx", bar = "Consulta Pública de Información" }
 window = "Detalles"
 address = "/Detalle.aspx?enc=%2fmjyRwJTv6rs7RIFixgsuQ%3d%3d"
 
-[steps.link.found]
-columns = ["Fecha", "Emisora", "Asunto"]
-wanted = 2
-rows = [
-    ["27/10/2026", "WALMEX", "Instrumentos Financieros Derivados WALMEX 3T26"],
-    ["27/10/2026", "WALMEX", "Constancia trimestral WALMEX 3T26"],
-    ["27/10/2026", "WALMEX", "Información Financiera Trimestral WALMEX 3T26"],
-    ["22/07/2026", "WALMEX", "Instrumentos financieros Q2 2026"],
-    ["22/07/2026", "WALMEX", "Constancia suscrita Q2 2026"],
-    ["22/07/2026", "WALMEX", "Informaciín financiera 2Q 2026"],
-    ["28/04/2026", "WALMEX", "Información instrumentos Financieros Derivados Q1 WALMEX"],
-    ["28/04/2026", "WALMEX", "Constancia suscrita Q1 WALMEX"],
-]
-
 [steps.page]
 scene = "details"
-browser = { tab = "STIV Consultas Externas", address = "stivconsultasexternas.cnbv.gob.mx/Detalle.aspx?enc=%2fmjyRwJTv6rs7RIFixgsuQ%3d%3d", bar = "Consulta Pública de Información" }
+browser = { tab = "STIV Consultas Externas", address = "stivconsultasexternas.cnbv.gob.mx/Detalle.aspx?enc=%2fmjyRwJTv6rs7RIFixgsuQ%3d%3d" }
+title = "Consulta Pública de Información"
+viewer = "Ir a: Visor de Información Financiera XBRL"
 
 [[steps.page.parts]]
 name = "Encabezado del envío"

@@ -74,6 +74,8 @@ icons! {
     Search = "search.svg",
     Server = "server.svg",
     Settings = "settings.svg",
+    SortDown = "sort-down.svg",
+    SortUp = "sort-up.svg",
     Start = "play.svg",
     Stop = "octagon-x.svg",
     Sun = "sun.svg",
@@ -107,5 +109,13 @@ pub fn load_fonts(cx: &App) -> Result<()> {
     cx.text_system().add_fonts(vec![
         Cow::Borrowed(include_bytes!("../../../assets/fonts/SourceSans3-Regular.ttf").as_slice()),
         Cow::Borrowed(include_bytes!("../../../assets/fonts/SourceSans3-Semibold.ttf").as_slice()),
+        Cow::Borrowed(
+            include_bytes!("../../../assets/fonts/LiberationSerif-Regular.ttf").as_slice(),
+        ),
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/LiberationSerif-Bold.ttf").as_slice()),
+        Cow::Borrowed(
+            include_bytes!("../../../assets/fonts/LiberationSans-Regular.ttf").as_slice(),
+        ),
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/LiberationSans-Bold.ttf").as_slice()),
     ])
 }

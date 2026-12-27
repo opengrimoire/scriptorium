@@ -147,4 +147,6 @@ The collector also has commands of its own:
 
 The data is in `~/.local/share/scriptorium/` and the configuration in `~/.config/scriptorium/`. `SCRIPTORIUM_DATA` and `SCRIPTORIUM_CONFIG` replace them. The setting `finance_grimoire` in `collector.toml` is the folder with the data of the United States, and the collector only reads it.
 
-`sources/<source>/example.toml` has the real report that the drawings of the steps show in the Pipelines view (`crates/app/src/scenes.rs`). Each value comes from the saved originals, and `[page]` has the real colors of the pages of the source, the same in both themes. A source without this file shows only the text of each step.
+`sources/<source>/example.toml` has the real report that the drawings of the steps show in the Pipelines view (`crates/app/src/scenes.rs`). Each value comes from the saved originals or, for the header of CNBV, from the page itself. `[page]` has the real font and colors of the pages of the source, the same in both themes. The pages of the SEC use the font of each system, so they keep the font of the app. The controls work as the real ones: `scenes/pages.rs` draws the pages of the SEC, and `scenes/stiv.rs` those of CNBV. A source without this file shows only the text of each step.
+
+`assets/fonts/` has the font of the app (Source Sans 3) and the Liberation fonts, which have the widths of Times and Arial for the pages of the sources. Both have the SIL Open Font License, and the files are the official ones without changes.

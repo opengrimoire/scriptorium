@@ -21,8 +21,10 @@ use crate::theme::{Theme, t, theme};
 use crate::ui::{TextStyles, tooltip_card};
 
 mod pages;
+mod stiv;
 
-use pages::{Contents, Details, Form, Link, List, Palette};
+use pages::{Contents, List, Palette};
+use stiv::{Details, Form, Link};
 
 /// The examples of the sources that have one.
 const EXAMPLES: [(&str, &str); 2] = [
@@ -80,6 +82,19 @@ struct Example {
     steps: HashMap<StepKind, Scene>,
 }
 
+impl Example {
+    /// The pages where a person finds the report and reads it.
+    fn search_and_report(&self) -> Option<(&Form, &Details)> {
+        match (
+            self.steps.get(&StepKind::Search)?,
+            self.steps.get(&StepKind::Page)?,
+        ) {
+            (Scene::Form(form), Scene::Details(details)) => Some((form, details)),
+            _ => None,
+        }
+    }
+}
+
 /// A file that the script downloads.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -94,7 +109,7 @@ struct SavedFile {
 #[serde(tag = "scene", rename_all = "snake_case")]
 enum Scene {
     List(List),
-    Form(Form),
+    Form(Box<Form>),
     Link(Link),
     Contents(Contents),
     Details(Details),
@@ -224,7 +239,10 @@ impl StepScene {
         match self.scene {
             Scene::List(list) => list.draw(page, now, pen),
             Scene::Form(form) => form.draw(page, now, pen),
-            Scene::Link(link) => link.draw(page, now, pen),
+            Scene::Link(link) => self
+                .example
+                .search_and_report()
+                .map_or_else(Vec::new, |pages| link.draw(pages, page, now, pen)),
             Scene::Contents(contents) => contents.draw(files, page, now, pen),
             Scene::Details(details) => details.draw(page, now, pen),
             Scene::Download(download) => download.draw(files, now, pen),
@@ -352,12 +370,48 @@ fn value(shown: &str) -> i64 {
     shown.replace(',', "").parse().unwrap_or_default()
 }
 
+/// A font.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Face {
+    /// The one of the app.
+    #[default]
+    App,
+    /// The same widths and shapes as Times and as Arial.
+    Serif,
+    Sans,
+}
+
+impl Face {
+    /// The name of the font, if it is not the one of the app.
+    const fn family(self) -> Option<&'static str> {
+        match self {
+            Self::App => None,
+            Self::Serif => Some("Liberation Serif"),
+            Self::Sans => Some("Liberation Sans"),
+        }
+    }
+}
+
+/// Text with the font of a page.
+trait WithFace: Styled + Sized {
+    fn face(self, face: Face) -> Self {
+        match face.family() {
+            Some(family) => self.font_family(family),
+            None => self,
+        }
+    }
+}
+
+impl WithFace for Div {}
+
 /// Draws on the stage.
 #[derive(Clone, Copy)]
 struct Pen {
     /// Real pixels of one pixel of the stage.
     factor: f32,
     colors: Theme,
+    face: Face,
     language: Language,
     texts: &'static Texts,
 }
@@ -373,6 +427,7 @@ impl Pen {
         Self {
             factor,
             colors: theme(cx),
+            face: Face::default(),
             language: language(cx),
             texts: texts(cx),
         }
@@ -380,6 +435,14 @@ impl Pen {
 
     fn px(self, length: f32) -> Pixels {
         px(length * self.factor)
+    }
+
+    /// The same pen with the font of buttons and lists.
+    fn sans(self) -> Self {
+        Self {
+            face: Face::Sans,
+            ..self
+        }
     }
 
     /// A part at a place.
@@ -398,6 +461,7 @@ impl Pen {
             .text_size(self.px(SMALL))
             .line_height(self.px(LINE))
             .text_color(self.colors.text)
+            .face(self.face)
             .truncate()
             .numbers()
             .child(text.into())
@@ -437,21 +501,14 @@ impl Pen {
 
     /// The pointer of the mouse at one moment.
     fn pointer(self, stops: &[Stop], now: f32) -> Vec<AnyElement> {
-        let Some((first, others)) = stops.split_first() else {
+        let Some(first) = stops.first() else {
             return Vec::new();
         };
-        let mut place = first.at;
+        let place = Stop::place(stops, now);
         let mut hand = first.hand;
         let mut pressed = 0.0;
-        for stop in others {
-            // The travel is slow at both ends, as the movement of a hand.
-            let travelled = span(now, stop.arrive - TRAVEL, stop.arrive);
-            let part = 0.5 - (std::f32::consts::PI * travelled).cos() / 2.0;
-            place = (
-                between(place.0, stop.at.0, part),
-                between(place.1, stop.at.1, part),
-            );
-            if part > 0.9 {
+        for stop in stops.iter().skip(1) {
+            if stop.part(now) > 0.9 {
                 hand = stop.hand;
             }
             if let Some(down) = stop.press {
@@ -509,6 +566,26 @@ struct Stop {
 }
 
 impl Stop {
+    /// How much of the way to this place is done, from 0 to 1.
+    fn part(&self, now: f32) -> f32 {
+        // The travel is slow at both ends, as the movement of a hand.
+        let travelled = span(now, self.arrive - TRAVEL, self.arrive);
+        0.5 - (std::f32::consts::PI * travelled).cos() / 2.0
+    }
+
+    /// Where the pointer is at one moment.
+    fn place(stops: &[Self], now: f32) -> (f32, f32) {
+        let mut place = stops.first().map_or((0.0, 0.0), |stop| stop.at);
+        for stop in stops.iter().skip(1) {
+            let part = stop.part(now);
+            place = (
+                between(place.0, stop.at.0, part),
+                between(place.1, stop.at.1, part),
+            );
+        }
+        place
+    }
+
     /// The place where the pointer is at the start.
     fn rest(at: (f32, f32)) -> Self {
         Self {
@@ -1202,7 +1279,23 @@ mod tests {
             panic!("the steps look at pages");
         };
         let subject = &form.found.rows[form.found.wanted][2];
-        assert_eq!(subject, &link.found.rows[link.found.wanted][2]);
+        assert!(details.browser.address.ends_with(&link.address));
+        // What the person writes leaves only the company of the example.
+        let company = &form.company;
+        let left = company.matches(&company.written);
+        assert_eq!(left.len(), 1);
+        assert_eq!(company.matches("")[0], &company.items[0]);
+        let code = &form.found.rows[form.found.wanted][1];
+        assert!(left[0].starts_with(&format!("[{code}]")));
+        // The report has the kind that the person chooses.
+        assert_eq!(form.period.chosen, 0);
+        let kind = &form.kind.items[form.kind.chosen];
+        assert!(
+            details.parts[0]
+                .rows
+                .iter()
+                .any(|[_, content]| content == kind)
+        );
         for part in &details.parts {
             assert!(part.wanted < part.rows.len());
             assert!(part.rows.iter().any(|[_, content]| content == subject));
