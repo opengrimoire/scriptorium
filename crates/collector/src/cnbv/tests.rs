@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::fmt::Write as _;
+use std::fs;
 use std::io::{Cursor, Write as _};
 use std::rc::Rc;
 use std::thread;
@@ -528,6 +529,40 @@ fn a_problem_stops_before_another_request() {
             });
         }
     });
+}
+
+#[test]
+fn a_stop_keeps_the_form_that_was_sent_and_the_page_of_this_form() {
+    let done = run(Fault::MissingRow);
+    let kept = Folders::new(done.folder.path(), done.folder.path(), false)
+        .unexpected()
+        .join("cnbv/1");
+    let sent: Vec<(String, String)> =
+        serde_json::from_slice(&fs::read(kept.join("request.json")).unwrap()).unwrap();
+    let value = |name: &str| {
+        sent.iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, value)| &**value)
+    };
+    assert_eq!(value("__VIEWSTATE"), Some("opened"));
+    assert_eq!(value("ctl00$DefaultPlaceholder$BotonBuscar"), Some(""));
+    let before = String::from_utf8(fs::read(kept.join("before")).unwrap()).unwrap();
+    assert!(
+        before.contains("value=\"opened\""),
+        "it is the page of the first request"
+    );
+    assert!(
+        String::from_utf8(fs::read(kept.join("answer")).unwrap())
+            .unwrap()
+            .contains("found")
+    );
+    // The first request has no form, and no page before it.
+    let done = run(Fault::NoForm);
+    let kept = Folders::new(done.folder.path(), done.folder.path(), false)
+        .unexpected()
+        .join("cnbv/1");
+    assert!(kept.join("answer").is_file());
+    assert!(!kept.join("request.json").exists() && !kept.join("before").exists());
 }
 
 #[test]

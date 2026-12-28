@@ -15,7 +15,7 @@ use scriptorium_protocol::{Quarter, StepKind, StopReason};
 
 use self::names::List;
 use crate::definitions::Definition;
-use crate::engine::{Call, Inside, Problem, Reaction, Script};
+use crate::engine::{Call, Evidence, Inside, Problem, Reaction, Script};
 use crate::html::{decode, fields, tags, words};
 use crate::http::{Client, Fields, origin};
 use crate::plan::{Group, Job};
@@ -78,6 +78,10 @@ pub struct CnbvScript {
     link: Option<String>,
     /// Fields of the page of the report.
     report: Option<Fields>,
+    /// Form of the last request, if it had one.
+    sent: Option<Fields>,
+    /// The last page that gave a form.
+    before: Vec<u8>,
 }
 
 impl CnbvScript {
@@ -100,17 +104,27 @@ impl CnbvScript {
             search: Fields::default(),
             link: None,
             report: None,
+            sent: None,
+            before: Vec::new(),
         })
     }
 
-    fn send(&self, address: &str, form: Option<&Fields>) -> Reaction {
+    /// Sends one request, and remembers its form.
+    fn send(&mut self, address: &str, form: Option<Fields>) -> Reaction {
+        self.sent = form;
         match &self.client {
-            Some(client) => client.ask(address, form),
+            Some(client) => client.ask(address, self.sent.as_ref()),
             None => stop(
                 Reaction::default(),
                 "there is no session, so nothing was sent",
             ),
         }
+    }
+
+    /// Sends one request to the page of the search.
+    fn send_to_page(&mut self, form: Option<Fields>) -> Reaction {
+        let page = self.page.clone();
+        self.send(&page, form)
     }
 
     /// Reads the answer of a page. The first problem wins.
@@ -140,15 +154,17 @@ impl CnbvScript {
 
     fn open(&mut self) -> Reaction {
         // A new client has no cookies, as a new visit.
+        self.before.clear();
         self.client = match Client::new(&self.origin, &self.program, Some(CERTIFICATE)) {
             Ok(client) => Some(client),
             Err(error) => return stop(Reaction::default(), &error.to_string()),
         };
-        let (reaction, page) = Self::read(self.send(&self.page, None), |page| {
+        let (reaction, page) = Self::read(self.send_to_page(None), |page| {
             Ok((form_of(page)?, issuers(page)?))
         });
         if let Some((form, issuers)) = page {
             self.search = form;
+            self.before.clone_from(&reaction.content);
             self.issuers = issuers;
         }
         reaction
@@ -159,7 +175,7 @@ impl CnbvScript {
             Ok(form) => form,
             Err(detail) => return stop(Reaction::default(), &detail),
         };
-        let (reaction, form) = Self::read(self.send(&self.page, Some(&form)), |page| {
+        let (reaction, form) = Self::read(self.send_to_page(Some(form)), |page| {
             let form = form_of(page)?;
             let rows = rows(page);
             for job in &group.jobs {
@@ -184,6 +200,7 @@ impl CnbvScript {
         });
         if let Some(form) = form {
             self.search = form;
+            self.before.clone_from(&reaction.content);
         }
         reaction
     }
@@ -240,7 +257,7 @@ impl CnbvScript {
         let mut form = self.search.clone();
         form.set("__CALLBACKID", format!("{FORM}callbackPanel"));
         form.set("__CALLBACKPARAM", format!("c0:{}", job.report));
-        let (reaction, link) = Self::read(self.send(&self.page, Some(&form)), |page| {
+        let (reaction, link) = Self::read(self.send_to_page(Some(form)), |page| {
             link(&decode(page)).ok_or_else(|| "the answer has no address of a report".to_owned())
         });
         self.link = link.map(|link| format!("{}/{link}", self.origin));
@@ -266,6 +283,9 @@ impl CnbvScript {
             }
             form_of(page)
         });
+        if form.is_some() {
+            self.before.clone_from(&reaction.content);
+        }
         self.report = form;
         reaction
     }
@@ -279,7 +299,7 @@ impl CnbvScript {
         };
         form.set("__EVENTTARGET", DOWNLOAD);
         form.set("__EVENTARGUMENT", "");
-        let reaction = self.send(address, Some(&form));
+        let reaction = self.send(address, Some(form));
         if reaction.problem.is_some() || reaction.content.starts_with(ZIP) {
             return reaction;
         }
@@ -339,6 +359,25 @@ impl Script for CnbvScript {
                 report.schema
             )),
         })
+    }
+
+    fn evidence(&mut self) -> Vec<Evidence> {
+        let mut files = Vec::new();
+        if let Some(form) = &self.sent {
+            let fields: Vec<(&str, &str)> = form.iter().collect();
+            files.push(Evidence {
+                name: "request.json",
+                content: serde_json::to_vec_pretty(&fields)
+                    .unwrap_or_else(|error| error.to_string().into_bytes()),
+            });
+        }
+        if !self.before.is_empty() {
+            files.push(Evidence {
+                name: "before",
+                content: self.before.clone(),
+            });
+        }
+        files
     }
 }
 

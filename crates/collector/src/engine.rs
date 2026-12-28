@@ -70,6 +70,22 @@ pub trait Script {
 
     /// Runs when a file is complete and does not have its final name yet.
     fn naming_file(&mut self) {}
+
+    /// Gives what led to the last request, for example the form that it sent and the page that had this form. The engine
+    /// saves these files next to an answer that stops the run, so that a person can see the cause without another
+    /// request. They must not have anything that identifies a session.
+    fn evidence(&mut self) -> Vec<Evidence> {
+        Vec::new()
+    }
+}
+
+/// A file that helps a person to see why a request failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Evidence {
+    /// Name of the file.
+    pub name: &'static str,
+    /// Its content.
+    pub content: Vec<u8>,
 }
 
 /// What came back from a source.
@@ -464,8 +480,9 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
         Ok(Halt::Skip)
     }
 
-    /// Saves an answer that the script does not accept, so that a person can see it without another request.
-    fn keep(&self, mut problem: Problem, address: &str, reaction: &Reaction) -> Problem {
+    /// Saves an answer that the script does not accept, with what led to it, so that a person can see it without
+    /// another request.
+    fn keep(&mut self, mut problem: Problem, address: &str, reaction: &Reaction) -> Problem {
         let Some(status) = reaction.status else {
             return problem;
         };
@@ -475,8 +492,14 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
             .join(self.prepared.definition.id)
             .join(self.run.to_string());
         let head = format!("{address}\n{status}\n{}", reaction.headers);
+        let evidence = self.script.evidence();
         let kept = write_new(&folder.join("answer"), &reaction.content, || Ok(()))
-            .and_then(|()| write_new(&folder.join("headers.txt"), head.as_bytes(), || Ok(())));
+            .and_then(|()| write_new(&folder.join("headers.txt"), head.as_bytes(), || Ok(())))
+            .and_then(|()| {
+                evidence.iter().try_for_each(|file| {
+                    write_new(&folder.join(file.name), &file.content, || Ok(()))
+                })
+            });
         if let Err::<(), Error>(error) = kept {
             problem.detail = format!("{} ({error})", problem.detail);
         }
