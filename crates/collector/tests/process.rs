@@ -136,6 +136,7 @@ fn order(practice: Practice) -> Order {
             to: Seconds::whole(1),
         },
         review: false,
+        later_versions: false,
         continues: None,
         practice: Some(practice),
     }

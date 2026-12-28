@@ -13,6 +13,7 @@ use crate::files::count_parts;
 use crate::numbers::place;
 use crate::plan::{find_source, prepare};
 use crate::practice::{self, PracticeScript, SOURCE};
+use crate::records::Listing;
 use crate::recovery::recover;
 
 /// A clock that only moves when the run waits.
@@ -115,9 +116,29 @@ impl Setup {
                 .collect(),
             wait: find_source(true, SOURCE).unwrap().pipeline.wait,
             review: false,
+            later_versions: false,
             continues: None,
             practice: Some(practice),
         }
+    }
+
+    /// Adds a report that a company sent again. Returns its identifier.
+    fn add_later_version(&self, company: &str, quarter: &str) -> String {
+        let mut records = self.records();
+        let first = records
+            .listings(SOURCE)
+            .unwrap()
+            .into_iter()
+            .find(|listing| listing.report == format!("{company}-{quarter}"))
+            .unwrap();
+        let report = format!("{}-again", first.report);
+        let later = Listing {
+            report: report.clone(),
+            rank: 2,
+            ..first
+        };
+        records.add_listings(SOURCE, &[later]).unwrap();
+        report
     }
 
     fn run(&self, order: Order, power: Option<u32>, person: Box<dyn FnMut()>) -> Run {
@@ -359,8 +380,13 @@ fn a_power_cut_at_any_moment_loses_nothing() {
 
 /// Cuts the power after a number of lasting changes. Returns false if the run ended before.
 fn cut_power(cuts: u32) -> bool {
+    const REPORTS: u32 = 5;
     let setup = Setup::new();
-    let order = setup.order(&["2025-Q1", "2025-Q2"], Practice::Good);
+    let later = setup.add_later_version("ALFA", "2025-Q1");
+    let order = Order {
+        later_versions: true,
+        ..setup.order(&["2025-Q1", "2025-Q2"], Practice::Good)
+    };
     let run = setup.run(order.clone(), Some(cuts), nobody());
     if run.state == RunState::Finished {
         return false;
@@ -390,17 +416,18 @@ fn cut_power(cuts: u32) -> bool {
         ..order
     };
     // After the last file, only the end of the run was lost.
-    let saved = if run.saved == 4 {
+    let saved = if run.saved == REPORTS {
         0
     } else {
         let next = setup.run(next, ALWAYS, nobody());
         assert_eq!(next.state, RunState::Finished, "cut {cuts}");
         next.saved
     };
-    assert_eq!(run.saved + saved, 4, "no report twice, and none lost");
+    assert_eq!(run.saved + saved, REPORTS, "no report twice, and none lost");
     let originals = records.originals(SOURCE).unwrap();
     let reports: BTreeSet<_> = originals.iter().map(|original| &original.report).collect();
-    assert_eq!(reports.len(), 4);
+    assert_eq!(reports.len(), REPORTS as usize);
+    assert!(reports.contains(&later));
     for original in &originals {
         let path = full_path(&setup.folders, &original.path);
         assert_eq!(

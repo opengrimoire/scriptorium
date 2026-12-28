@@ -363,6 +363,8 @@ texts! {
     longer: "Longer", "Más";
     review: "Review after each report", "Revisar después de cada reporte";
     review_help: "The run waits for you after each report. Without this, it goes to the end alone, and any problem still stops it.", "La ejecución te espera después de cada reporte. Sin esto, llega al final sola, y cualquier problema la detiene.";
+    later_versions: "Later versions too", "También las versiones posteriores";
+    later_versions_help: "A company can send the same quarter again, for example after the audit. The first version always stays, and each one keeps its date.", "Una empresa puede enviar el mismo trimestre otra vez, por ejemplo después de la auditoría. La primera versión siempre se queda, y cada una conserva su fecha.";
     result: "Result", "Resultado";
     result_good: "Works", "Funciona";
     result_refusal: "Refusal", "Rechazo";

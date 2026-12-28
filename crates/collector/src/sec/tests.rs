@@ -201,6 +201,7 @@ impl Setup {
                 .collect(),
             wait: find_source(false, SOURCE).unwrap().pipeline.wait,
             review: false,
+            later_versions: false,
             continues: None,
             practice: None,
         };

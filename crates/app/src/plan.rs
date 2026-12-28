@@ -105,6 +105,7 @@ impl PlanView {
         let order = Order {
             wait,
             review: old.is_none_or(|order| order.review),
+            later_versions: old.is_some_and(|order| order.later_versions),
             // A practice of a problem continues without it.
             practice: practice.then(|| {
                 old.filter(|_| continues.is_none())
@@ -140,6 +141,11 @@ impl PlanView {
     /// Returns true if there is nothing to plan.
     pub fn is_empty(&self) -> bool {
         self.order.is_none()
+    }
+
+    /// The identifiers of the reports that a run would get.
+    pub fn reports(&self) -> &[String] {
+        self.plan().map_or(&[], |plan| &plan.reports)
     }
 
     /// Returns true if the person decides about a start, or if it is on its way.
@@ -340,18 +346,36 @@ impl Render for PlanView {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(checkbox(
-                        "review",
-                        texts.review,
-                        order.review,
-                        cx.listener(|this, _, _, cx| {
-                            this.change(|order| order.review = !order.review, cx);
-                        }),
-                        cx,
-                    ))
-                    .child(help("review-help", texts.review_help, cx)),
+                    .flex_col()
+                    .child(
+                        option()
+                            .child(checkbox(
+                                "later-versions",
+                                texts.later_versions,
+                                order.later_versions,
+                                cx.listener(|this, _, _, cx| {
+                                    this.change(
+                                        |order| order.later_versions = !order.later_versions,
+                                        cx,
+                                    );
+                                }),
+                                cx,
+                            ))
+                            .child(help("later-versions-help", texts.later_versions_help, cx)),
+                    )
+                    .child(
+                        option()
+                            .child(checkbox(
+                                "review",
+                                texts.review,
+                                order.review,
+                                cx.listener(|this, _, _, cx| {
+                                    this.change(|order| order.review = !order.review, cx);
+                                }),
+                                cx,
+                            ))
+                            .child(help("review-help", texts.review_help, cx)),
+                    ),
             )
             .children(order.practice.map(|practice| results(practice, cx)))
             .child(
@@ -364,6 +388,11 @@ impl Render for PlanView {
             // It comes with the plan, so it is below the controls and does not move them.
             .children(problem.map(|problem| warning(problem, cx)))
     }
+}
+
+/// The line of a choice and its help.
+fn option() -> gpui::Div {
+    div().flex().items_center().justify_between()
 }
 
 /// The question before a run starts. It takes the place of the plan.

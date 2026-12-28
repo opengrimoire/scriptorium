@@ -99,7 +99,7 @@ pub fn prepare(
         .then(|| order.practice.unwrap_or_default());
     order.targets.sort();
     order.targets.dedup();
-    let listings = first_listings(records, definition.id)?;
+    let listings = by_target(records, definition.id)?;
     // A stopped run can name a quarter that had only another document. There is nothing to get for it.
     let empty = records.targets_of_others(definition.id)?;
     order
@@ -119,20 +119,30 @@ pub fn prepare(
                 .map(|report| report.id),
         );
     }
+    let versions = if order.later_versions { usize::MAX } else { 1 };
     let mut wanted = Vec::new();
+    let mut already_here = 0;
     for target in &order.targets {
-        let listing = listings.get(target).ok_or_else(|| {
+        let listings = listings.get(target).ok_or_else(|| {
             Error::NotFound(format!(
                 "a report of {} in {}",
                 target.company, target.quarter
             ))
         })?;
-        if !here.contains(&listing.report) {
-            wanted.push((target, listing));
+        for listing in listings.iter().take(versions) {
+            if here.contains(&listing.report) {
+                already_here += 1;
+            } else {
+                wanted.push((target, listing));
+            }
         }
     }
-    let already_here = count(order.targets.len() - wanted.len());
     let groups = group(&definition, &wanted);
+    let reports: Vec<_> = groups
+        .iter()
+        .flat_map(|group| &group.jobs)
+        .map(|job| job.report.clone())
+        .collect();
     let work = Work {
         groups: count(groups.len()),
         reports: count(wanted.len()),
@@ -140,11 +150,12 @@ pub fn prepare(
     let sizes = groups.iter().map(|group| count(group.jobs.len())).collect();
     let blocked = blocked(folders, settings, records, &definition, work)?;
     let plan = Plan {
-        fingerprint: fingerprint(&order, work, already_here)?,
+        fingerprint: fingerprint(&order, work, &reports, already_here)?,
         since_rest: since_rest(&definition.pipeline, records.pace(definition.id)?, now),
         order,
         work,
         groups: sizes,
+        reports,
         already_here,
         blocked,
     };
@@ -155,17 +166,17 @@ pub fn prepare(
     })
 }
 
-/// Returns the report of each quarter that the map shows.
-fn first_listings(records: &Records, source: &str) -> Result<HashMap<Target, Listing>> {
-    let mut first = HashMap::new();
+/// Returns the reports of each quarter. The first one is the one that the map shows, and the others are later versions.
+fn by_target(records: &Records, source: &str) -> Result<HashMap<Target, Vec<Listing>>> {
+    let mut all: HashMap<_, Vec<_>> = HashMap::new();
     for listing in records.listings(source)? {
         let target = Target {
             company: listing.company.clone(),
             quarter: listing.quarter,
         };
-        first.entry(target).or_insert(listing);
+        all.entry(target).or_default().push(listing);
     }
-    Ok(first)
+    Ok(all)
 }
 
 fn blocked(
@@ -237,8 +248,9 @@ fn group(definition: &Definition, wanted: &[(&Target, &Listing)]) -> Vec<Group> 
         .collect()
 }
 
-fn fingerprint(order: &Order, work: Work, already_here: u32) -> Result<String> {
-    let text = serde_json::to_vec(&(order, work, already_here)).map_err(Error::form("a plan"))?;
+fn fingerprint(order: &Order, work: Work, reports: &[String], already_here: u32) -> Result<String> {
+    let text =
+        serde_json::to_vec(&(order, work, reports, already_here)).map_err(Error::form("a plan"))?;
     Ok(sha256(&text))
 }
 
@@ -381,6 +393,7 @@ mod tests {
                 to: Seconds::whole(2),
             },
             review: true,
+            later_versions: false,
             continues: None,
             practice: Some(scriptorium_protocol::Practice::Good),
         }
@@ -428,6 +441,34 @@ mod tests {
         assert_eq!(again.plan.fingerprint, plan.fingerprint);
         let unknown = order(&[("WALMEX", "2019-Q1")]);
         assert!(prepare(&folders, &settings, &records, unknown, now).is_err());
+    }
+
+    #[test]
+    fn a_plan_gets_the_later_versions_only_if_the_order_says_it() {
+        let (_folder, folders, records) = setup();
+        let plan = |later_versions| {
+            let order = Order {
+                later_versions,
+                ..order(&[("WALMEX", "2024-Q4"), ("AMX", "2025-Q1")])
+            };
+            prepare(
+                &folders,
+                &Settings::default(),
+                &records,
+                order,
+                Timestamp::now(),
+            )
+            .unwrap()
+            .plan
+        };
+        let (first, all) = (plan(false), plan(true));
+        assert_eq!(first.reports, ["WALMEX-2024-Q4-1", "AMX-2025-Q1-1"]);
+        assert_eq!(
+            all.reports,
+            ["WALMEX-2024-Q4-1", "WALMEX-2024-Q4-2", "AMX-2025-Q1-1"]
+        );
+        assert_eq!((all.work.groups, all.work.reports), (2, 3));
+        assert_ne!(first.fingerprint, all.fingerprint);
     }
 
     #[test]

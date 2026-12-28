@@ -1,5 +1,6 @@
 //! Finds runs that ended without a word, for example after a power cut, and records it.
 
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions, TryLockError};
 
 use jiff::Timestamp;
@@ -106,24 +107,42 @@ fn adopt(folders: &Folders, records: &mut Records, run: &Run) -> Result<()> {
     };
     let source = &run.plan.order.source;
     let definition = find_source(folders.is_practice(), source)?;
-    let Some(listing) = records
+    // A quarter can have several versions, and only one of them can have a file without a record.
+    let versions: Vec<_> = records
         .listings(source)?
-        .into_iter()
-        .find(|listing| listing.company == target.company && listing.quarter == target.quarter)
-    else {
-        return Ok(());
-    };
-    let job = Job::new(&listing);
-    if definition.has_folders() {
-        return adopt_file(folders, records, run, &definition, &job);
-    }
-    let path = original_path(&definition, &job)?;
-    let full = full_path(folders, &path);
-    let known = records
-        .originals(source)?
         .iter()
-        .any(|original| original.report == job.report);
-    if known || !full.is_file() {
+        .filter(|listing| listing.company == target.company && listing.quarter == target.quarter)
+        .map(Job::new)
+        .collect();
+    if definition.has_folders() {
+        return versions
+            .iter()
+            .try_for_each(|job| adopt_file(folders, records, run, &definition, job));
+    }
+    let known: HashSet<_> = records
+        .originals(source)?
+        .into_iter()
+        .map(|original| original.report)
+        .collect();
+    for job in versions {
+        if !known.contains(&job.report) {
+            adopt_original(folders, records, run, &definition, job)?;
+        }
+    }
+    Ok(())
+}
+
+/// Records the only file of a report.
+fn adopt_original(
+    folders: &Folders,
+    records: &mut Records,
+    run: &Run,
+    definition: &Definition,
+    job: Job,
+) -> Result<()> {
+    let path = original_path(definition, &job)?;
+    let full = full_path(folders, &path);
+    if !full.is_file() {
         return Ok(());
     }
     let (address, saved) = last_request(records, run)?
@@ -131,7 +150,7 @@ fn adopt(folders: &Folders, records: &mut Records, run: &Run) -> Result<()> {
     let (checksum, bytes) = sha256_of(&full)?;
     records.add_original(
         run.id,
-        source,
+        definition.id,
         &Original {
             report: job.report,
             target: job.target,

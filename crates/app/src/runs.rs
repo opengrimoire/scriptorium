@@ -1,5 +1,6 @@
 //! The runs: the one of now, the old ones, and the log of each.
 
+use std::cmp::Reverse;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -11,8 +12,8 @@ use gpui::{
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use scriptorium_protocol::{
-    Ask, Catalog, Check, Command, Entry, Event, FailureKind, Order, Reply, ReportKey, Run, RunId,
-    RunState, Source, StopReason, Target,
+    Ask, Catalog, Check, Command, Entry, Event, FailureKind, Order, Reply, Report, ReportKey, Run,
+    RunId, RunState, Source, StopReason, Target,
 };
 
 use crate::assets::Icon;
@@ -178,10 +179,18 @@ impl RunsView {
     }
 }
 
-/// The report of a target, if it is here.
-fn report_of(catalog: &Catalog, source: &str, target: &Target) -> Option<ReportKey> {
+/// The report of a target that a run saved last. Without it, the first one of the quarter.
+fn report_of(catalog: &Catalog, source: &str, target: &Target, log: &[Entry]) -> Option<ReportKey> {
+    let place = |report: &Report| {
+        log.iter().rposition(|entry| {
+            matches!(&entry.event, Event::Saved { checksum, .. }
+                if report.checksum.as_ref() == Some(checksum))
+        })
+    };
     let company = catalog.company(source, &target.company)?;
-    let report = company.reports_of(target.quarter).next()?;
+    let report = company
+        .reports_of(target.quarter)
+        .min_by_key(|report| Reverse(place(report)))?;
     Some(ReportKey {
         source: source.to_owned(),
         company: company.id.clone(),
@@ -357,7 +366,7 @@ impl RunsView {
         let current = run.current.as_ref().filter(|_| !run.state.is_over());
         let review = current
             .filter(|_| run.state == RunState::Review)
-            .and_then(|target| report_of(catalog.as_deref()?, &source, target));
+            .and_then(|target| report_of(catalog.as_deref()?, &source, target, &self.log));
         let detail = self.log.iter().rev().find_map(|entry| match &entry.event {
             Event::Stopped { detail, .. } => detail.as_deref().map(sentence),
             _ => None,
@@ -751,4 +760,42 @@ fn line(
             line.tooltip(move |_, cx| crate::ui::tooltip(detail.clone(), cx))
                 .tooltip_show_delay(TOOLTIP_DELAY)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::samples::catalog;
+
+    #[test]
+    fn the_review_shows_the_version_that_the_run_saved() {
+        let mut catalog = catalog();
+        let company = &mut catalog.regions[0].companies[0];
+        let first = company.reports[1].clone();
+        let mut second = first.clone();
+        second.id = "second".to_owned();
+        second.checksum = Some("of the second".to_owned());
+        company.reports.insert(2, second);
+        let target = Target {
+            company: company.id.clone(),
+            quarter: first.quarter,
+        };
+        let saved = Entry {
+            number: 1,
+            at: Timestamp::UNIX_EPOCH,
+            target: Some(target.clone()),
+            event: Event::Saved {
+                path: String::new(),
+                bytes: 0,
+                checksum: "of the second".to_owned(),
+            },
+        };
+        let report = |log: &[Entry]| {
+            report_of(&catalog, "first", &target, log)
+                .expect("a report")
+                .report
+        };
+        assert_eq!(report(&[saved]), "second");
+        assert_eq!(report(&[]), first.id);
+    }
 }

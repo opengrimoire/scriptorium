@@ -19,6 +19,9 @@ pub struct Order {
     pub wait: Wait,
     /// Tells whether the run waits for a person after each report.
     pub review: bool,
+    /// Tells whether the run also gets the later versions of each quarter. An order of an older version does not say it.
+    #[serde(default)]
+    pub later_versions: bool,
     /// The stopped run that this one continues.
     pub continues: Option<RunId>,
     /// What a practice run meets. A real run has none.
@@ -59,6 +62,9 @@ pub struct Plan {
     /// Reports of each group, in the order of the run. A plan of an older version does not say it.
     #[serde(default)]
     pub groups: Vec<u32>,
+    /// Reports that the run gets, by their identifiers at the source. A plan of an older version does not say it.
+    #[serde(default)]
+    pub reports: Vec<String>,
     /// Requests since the last rest, before this run.
     pub since_rest: u32,
     /// Reports that are here already, which the run does not ask for again.
