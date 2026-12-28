@@ -40,15 +40,18 @@ const UNIT_WORDS: [&str; 9] = [
     "millions",
 ];
 /// Kinds of element that a taxonomy writes at the end of its own labels, for example "Service [Member]".
-const KINDS: [&str; 10] = [
+const KINDS: [&str; 13] = [
     "Abstract",
     "Axis",
     "Domain",
     "Line Items",
     "Member",
     "Table",
+    "Text Block",
+    "bloque de texto",
     "eje",
     "miembro",
+    "partidas",
     "sinopsis",
     "tabla",
 ];
@@ -96,7 +99,18 @@ pub(crate) struct Fact {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Content {
     Number(Exact),
-    Words(String),
+    /// Words, which can be only the start of a text. Then the number of the fact finds the rest.
+    Words {
+        text: String,
+        whole: Option<usize>,
+    },
+}
+
+impl Content {
+    /// Tells whether the company left the text empty.
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(self, Self::Words { text, whole: None } if text.is_empty())
+    }
 }
 
 /// A line of a section.
@@ -129,7 +143,9 @@ fn read_facts(path: &Path) -> Result<Vec<Fact>> {
         let number = row.optional_decimal("value")?.map(Content::Number);
         let content = match number {
             Some(number) => Some(number),
-            None => row.optional_text("text")?.map(Content::Words),
+            None => row
+                .optional_text("text")?
+                .map(|text| Content::Words { text, whole: None }),
         };
         Ok(match content {
             Some(content) => Some(Fact {
@@ -237,6 +253,7 @@ fn table(
     // A note can repeat a number of the statement, sometimes rounded. The one in the statement goes first.
     facts.sort_by_key(|fact| {
         (
+            fact.content.is_empty(),
             statement.is_some() && fact.statement != statement,
             Reverse(fact.decimals),
         )
@@ -272,7 +289,7 @@ fn table(
     }
     if rows
         .iter()
-        .all(|row| row.values.iter().all(Option::is_none))
+        .all(|row| row.values.iter().flatten().all(Value::is_empty))
     {
         return None;
     }
@@ -420,11 +437,13 @@ impl Fact {
             Content::Number(number) => Value {
                 text: if negated { number.negated() } else { *number }.to_string(),
                 numeric: true,
+                whole: None,
                 unit: self.unit.clone(),
             },
-            Content::Words(words) => Value {
-                text: words.clone(),
+            Content::Words { text, whole } => Value {
+                text: text.clone(),
                 numeric: false,
+                whole: *whole,
                 unit: None,
             },
         }
@@ -456,7 +475,9 @@ fn columns(facts: &[&Fact], members: &[&Line], statement: Option<Statement>) -> 
     let shown_facts: Vec<&&Fact> = facts
         .iter()
         .filter(|fact| {
-            fact.dimensions.is_empty() || members.iter().any(|member| is_part(fact, Some(member)))
+            !fact.content.is_empty()
+                && (fact.dimensions.is_empty()
+                    || members.iter().any(|member| is_part(fact, Some(member))))
         })
         .collect();
     let ranges = shown_facts.iter().any(|fact| fact.period.start.is_some());

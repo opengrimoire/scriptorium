@@ -55,10 +55,9 @@ impl Kind {
 /// Fails if a file is missing or damaged.
 pub fn read(files: &[PathBuf]) -> Result<Vec<(Section, Table)>> {
     let of_kind = |kind| files.iter().filter(move |file| Kind::of(file) == kind);
-    let Some(numbers) = of_kind(Kind::Numbers).next() else {
+    let Some(instance) = instance(files)? else {
         return Ok(Vec::new());
     };
-    let instance = Instance::read(&text(numbers)?)?;
     let mut taxonomy = Taxonomy::default();
     for file in of_kind(Kind::Taxonomy) {
         taxonomy.add(&text(file)?, LANGUAGE)?;
@@ -72,6 +71,19 @@ pub fn read(files: &[PathBuf]) -> Result<Vec<(Section, Table)>> {
             .filter(|statement| found.insert(*statement));
         (name.to_owned(), statement)
     })
+}
+
+/// Reads the facts of a report, or none if it has no numbers in XBRL.
+///
+/// # Errors
+///
+/// Fails if the file is missing or damaged.
+pub fn instance(files: &[PathBuf]) -> Result<Option<Instance>> {
+    files
+        .iter()
+        .find(|file| Kind::of(file) == Kind::Numbers)
+        .map(|file| Instance::read(&text(file)?))
+        .transpose()
 }
 
 fn text(path: &Path) -> Result<String> {

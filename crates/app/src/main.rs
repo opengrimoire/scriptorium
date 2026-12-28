@@ -30,6 +30,7 @@ mod settings;
 mod shell;
 mod steps;
 mod store;
+mod text;
 mod theme;
 mod ui;
 

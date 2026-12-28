@@ -28,6 +28,7 @@ mod rows;
 pub mod sec;
 pub mod serve;
 pub mod taxonomy;
+pub mod text;
 pub mod work;
 pub mod xbrl;
 

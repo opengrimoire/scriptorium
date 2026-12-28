@@ -10,6 +10,7 @@ mod numbers;
 mod pipeline;
 mod quarter;
 mod run;
+mod text;
 
 pub use catalog::*;
 pub use check::*;
@@ -18,6 +19,7 @@ pub use numbers::*;
 pub use pipeline::*;
 pub use quarter::*;
 pub use run::*;
+pub use text::*;
 
 use serde::{Deserialize, Serialize};
 

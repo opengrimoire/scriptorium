@@ -110,6 +110,7 @@ pub fn amount(text: &str, unit: Option<&str>) -> String {
         &Value {
             text: text.to_owned(),
             numeric: true,
+            whole: None,
             unit: None,
         },
         Scale::One,
@@ -143,6 +144,7 @@ mod tests {
         Value {
             text: text.to_owned(),
             numeric: true,
+            whole: None,
             unit: Some(unit.to_owned()),
         }
     }

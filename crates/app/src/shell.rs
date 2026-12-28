@@ -25,6 +25,7 @@ use crate::scroll::{Area, Glide, Scroll, scroll_with_key};
 use crate::settings::Place;
 use crate::steps::{Spot, Step};
 use crate::store::{Link, Store, StoreEvent};
+use crate::text::TextView;
 use crate::theme::{Appearance, Percent, ROOT, ZOOMS, apply, font, set_text_size, theme, u};
 use crate::ui::{
     Button, Late, Look, POPUP_EDGE, POPUP_SPACE, SMALL_CONTROL, Side, TOOLTIP_DELAY, TextStyles,
@@ -172,7 +173,10 @@ impl Content {
     /// The quarter that it shows, if the keys can go to another one.
     fn spot(&self, cx: &App) -> Option<Spot> {
         match self {
-            Self::Report(report) => Some(report.read(cx).spot()),
+            Self::Report(report) => {
+                let report = report.read(cx);
+                report.text().is_none().then(|| report.spot())
+            }
             Self::Choice(choice, _) => choice.read(cx).spot(cx),
         }
     }
@@ -187,7 +191,7 @@ impl Content {
 
     fn areas(&self, cx: &App) -> Vec<Area> {
         match self {
-            Self::Report(report) => report.read(cx).areas(),
+            Self::Report(report) => report.read(cx).areas(cx),
             Self::Choice(choice, _) => choice.read(cx).areas(),
         }
     }
@@ -555,7 +559,10 @@ impl Shell {
         }
         if let Some(dialog) = &self.dialog {
             let went_back = match &dialog.content {
-                Content::Report(_) => false,
+                Content::Report(report) => {
+                    let report = report.clone();
+                    report.update(cx, |report, cx| report.close_text(window, cx))
+                }
                 Content::Choice(choice, _) => {
                     let choice = choice.clone();
                     choice.update(cx, |choice, cx| choice.go_back(window, cx))
@@ -734,6 +741,7 @@ impl Render for Shell {
             .child(self.glide.wheel())
             .child(frame(content, window, cx))
             .children(dialog)
+            .children(self.text(cx))
             .children(self.preferences.as_ref().map(|open| open.view.clone()))
             .children(self.closing(window, cx))
     }
@@ -758,6 +766,14 @@ impl Shell {
             window,
             cx,
         ))
+    }
+
+    /// The text that is open over the table of a report.
+    fn text(&self, cx: &App) -> Option<Entity<TextView>> {
+        match &self.dialog.as_ref()?.content {
+            Content::Report(report) => report.read(cx).text().cloned(),
+            Content::Choice(..) => None,
+        }
     }
 
     fn dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {

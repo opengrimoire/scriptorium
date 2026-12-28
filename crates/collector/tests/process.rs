@@ -95,6 +95,31 @@ impl App {
         self.process.kill().expect("the collector ends");
         self.process.wait().expect("the collector ended");
     }
+
+    /// The number of the first text of a report that its tables do not show whole.
+    fn long_text(&mut self, report: &ReportKey) -> Option<usize> {
+        let report = report.clone();
+        let sections = match self.ask(Ask::Sections {
+            report: report.clone(),
+        }) {
+            Reply::Sections(sections) => sections.sections,
+            other => panic!("{other:?}"),
+        };
+        sections.into_iter().find_map(|section| {
+            let ask = Ask::Table {
+                report: report.clone(),
+                role: section.role,
+            };
+            match self.ask(ask) {
+                Reply::Table(table) => table
+                    .rows
+                    .into_iter()
+                    .flat_map(|row| row.values)
+                    .find_map(|value| value?.whole),
+                other => panic!("{other:?}"),
+            }
+        })
+    }
 }
 
 fn order(practice: Practice) -> Order {
@@ -144,15 +169,31 @@ fn a_run_lives_longer_than_its_connection() {
         (run.state, run.saved, run.requests),
         (RunState::Finished, 2, 6)
     );
+    let report = ReportKey {
+        source: "practice".to_owned(),
+        company: "GAMA".to_owned(),
+        report: "GAMA-2025-Q2".to_owned(),
+    };
     match app.ask(Ask::Original {
-        report: ReportKey {
-            source: "practice".to_owned(),
-            company: "GAMA".to_owned(),
-            report: "GAMA-2025-Q2".to_owned(),
-        },
+        report: report.clone(),
         offset: 0,
     }) {
         Reply::Original(chunk) => assert_eq!(chunk.name, "GAMA-2025-Q2.xbrl"),
+        other => panic!("{other:?}"),
+    }
+    let fact = app.long_text(&report).expect("a text that is not a line");
+    match app.ask(Ask::Text {
+        report: report.clone(),
+        fact,
+    }) {
+        Reply::Text(text) => assert!(text.blocks.len() > 1, "{text:?}"),
+        other => panic!("{other:?}"),
+    }
+    match app.ask(Ask::Text {
+        report,
+        fact: usize::MAX,
+    }) {
+        Reply::Failed(failure) => assert_eq!(failure.kind, FailureKind::NotFound),
         other => panic!("{other:?}"),
     }
 }

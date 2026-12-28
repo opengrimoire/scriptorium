@@ -201,6 +201,32 @@ pub fn tables(content: &[u8]) -> Result<Vec<(Section, Table)>> {
     )
 }
 
+/// Writes the invented texts of a report: one of a line, a long one, and one that the company left empty.
+fn texts(company: &str, quarter: Quarter) -> String {
+    let long = format!(
+        "<h1>Results of {quarter}</h1>\
+         <p>{company} does not exist, and neither do its results. This text shows how the app presents what a company \
+         writes: its paragraphs, its lists and its tables, without the design of the page.</p>\
+         <p>The company sold more in the quarter, for two reasons:</p>\
+         <ol><li>It opened stores.</li><li>It sold more in each store.</li></ol>\
+         <table><tr><td></td><td colspan=\"2\"><b>Sales</b></td></tr>\
+         <tr><td><b>Region</b></td><td><b>Quarter</b></td><td><b>Before</b></td></tr>\
+         <tr><td>North</td><td>1,250</td><td>1,100</td></tr>\
+         <tr><td>South</td><td>870</td><td>(35)</td></tr></table>\
+         <img src=\"stores.png\"/>\
+         <p>The picture is only in the original.</p>"
+    );
+    let escaped = long
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        "  <p:NameOfCompany contextRef=\"quarter\">{company}, S.A. (invented)</p:NameOfCompany>\n  \
+         <p:ExplanationOfResults contextRef=\"quarter\">{escaped}</p:ExplanationOfResults>\n  \
+         <p:ExplanationOfDebt contextRef=\"quarter\"/>\n"
+    )
+}
+
 /// Writes an invented report with the balance of a quarter and the one before it.
 fn content(job: &Job) -> Result<Vec<u8>> {
     let (company, quarter) = (&job.target.company, job.target.quarter);
@@ -234,6 +260,7 @@ fn content(job: &Job) -> Result<Vec<u8>> {
     }
     let [(_, equity_before, _), (_, equity, _)] = balances;
     state("ChangesInEquity", "quarter", equity - equity_before);
+    facts.push_str(&texts(company, quarter));
     let entity = format!(
         "<entity><identifier scheme=\"https://example.invalid/\">{company}</identifier></entity>"
     );

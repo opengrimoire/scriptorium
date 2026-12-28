@@ -1,16 +1,17 @@
 //! The data of one report: its numbers, and the original file.
 
+use std::iter;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
     App, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Role, ScrollHandle,
-    SharedString, Styled, Subscription, Task, UniformListScrollHandle, Window, div, prelude::*,
-    uniform_list,
+    SharedString, Styled, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, div,
+    prelude::*, uniform_list,
 };
 use scriptorium_protocol::{
     Ask, Check, Company, FailureKind, PlacedFinding, Reply, Report, ReportKey, ReportState, Row,
-    Section, Sections, Statement, Table,
+    Section, Sections, Statement, Table, Value,
 };
 
 use crate::assets::Icon;
@@ -21,9 +22,10 @@ use crate::language::{language, size, texts};
 use crate::scroll::{Area, Scroll, Scrollbar};
 use crate::steps::{Spot, Ways, heading};
 use crate::store::{Answer, Link, Store};
+use crate::text::{TextView, Wanted};
 use crate::theme::{theme, u};
 use crate::ui::{
-    Button, CLOSE_SPACE, PATIENCE, ROW, Status, TOOLTIP_DELAY, TextStyles, in_the_middle,
+    Button, CLOSE_SPACE, Look, PATIENCE, ROW, Status, TOOLTIP_DELAY, TextStyles, in_the_middle,
     open_page, sentence, tooltip_with_lines, tooltip_with_title,
 };
 
@@ -135,6 +137,8 @@ pub struct ReportView {
     /// The place of a table that is wider than the window.
     sides: ScrollHandle,
     sections_scroll: ScrollHandle,
+    /// A text of the table that the person is reading.
+    text: Option<Entity<TextView>>,
     connected: bool,
     _changes: Subscription,
 }
@@ -162,6 +166,7 @@ impl ReportView {
             from_start: true,
             sides: ScrollHandle::new(),
             sections_scroll: ScrollHandle::new(),
+            text: None,
             _changes: changes,
         };
         view.load(cx);
@@ -179,12 +184,14 @@ impl ReportView {
     pub fn go_to(&mut self, key: ReportKey, cx: &mut Context<Self>) {
         self.from_start |= key.source != self.key.source || key.company != self.key.company;
         self.key = key;
+        self.text = None;
         self.copying = Copying::Nothing;
         self.load(cx);
     }
 
     /// Forgets what is visible, for a view that the person did not see for a while.
     pub fn clear(&mut self) {
+        self.text = None;
         self.page = Page::new(self.key.clone(), Loaded::Soon);
         self.patience = None;
     }
@@ -194,8 +201,70 @@ impl ReportView {
         Spot::Report(self.key.clone())
     }
 
+    /// The text that is open over the table.
+    pub fn text(&self) -> Option<&Entity<TextView>> {
+        self.text.as_ref()
+    }
+
+    /// Opens the whole text of a value.
+    fn open_text(
+        &mut self,
+        row: usize,
+        column: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Loaded::Here(shown) = &self.page.table else {
+            return;
+        };
+        let table = &shown.table;
+        let (Some(row), Some(of)) = (table.rows.get(row), table.periods.get(column)) else {
+            return;
+        };
+        let Some(fact) = row
+            .values
+            .get(column)
+            .and_then(|value| value.as_ref()?.whole)
+        else {
+            return;
+        };
+        let (length, end) = period(of, language(cx));
+        let wanted = Wanted {
+            report: self.page.key.clone(),
+            fact,
+            title: row.label.clone().into(),
+            period: length
+                .map_or_else(|| end.clone(), |length| format!("{length} · {end}"))
+                .into(),
+        };
+        let this = cx.weak_entity();
+        let close = move |window: &mut Window, cx: &mut App| {
+            // The view can be closed already.
+            let _ = this.update(cx, |this, cx| this.close_text(window, cx));
+        };
+        let store = self.store.clone();
+        self.text = Some(cx.new(|cx| TextView::new(&store, wanted, close, window, cx)));
+        cx.notify();
+    }
+
+    /// Closes the text over the table. Returns false if there is none.
+    pub fn close_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.text.take() else {
+            return false;
+        };
+        let before = text.read(cx).before().cloned();
+        if let Some(before) = before {
+            window.focus(&before, cx);
+        }
+        cx.notify();
+        true
+    }
+
     /// What scrolls with the keys.
-    pub fn areas(&self) -> Vec<Area> {
+    pub fn areas(&self, cx: &App) -> Vec<Area> {
+        if let Some(text) = &self.text {
+            return text.read(cx).areas();
+        }
         vec![
             Area::of_list(&self.rows),
             Area::Handle(self.sides.clone()),
@@ -782,6 +851,7 @@ impl ReportView {
         let width = LABELS + shown.table.periods.len() as f32 * PERIOD;
         let rows = shown.clone();
         let marks = self.marks(&shown.table.role, cx);
+        let this = cx.weak_entity();
         // The scrollbars have their own space at the right and at the bottom, so they never cover a
         // number.
         place
@@ -812,7 +882,9 @@ impl ReportView {
                                         range
                                             .filter_map(|index| {
                                                 let row = rows.table.rows.get(index)?;
-                                                Some(table_row(index, row, rows.scale, &marks, cx))
+                                                Some(table_row(
+                                                    index, row, rows.scale, &marks, &this, cx,
+                                                ))
                                             })
                                             .collect::<Vec<_>>()
                                     }
@@ -866,11 +938,54 @@ fn table_header(shown: &Shown, cx: &App) -> impl IntoElement + use<> {
         }))
 }
 
+/// The button of a text that is too long for the table. It is off if the company left the text empty.
+fn text_button(
+    (row, column): (usize, usize),
+    value: &Value,
+    view: &WeakEntity<ReportView>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let texts = texts(cx);
+    let lines: Vec<(SharedString, bool)> = if value.is_empty() {
+        vec![(texts.left_empty.into(), false)]
+    } else {
+        // A text with only pictures or tables without words has no start to show.
+        let start = (!value.text.is_empty()).then(|| (value.text.clone().into(), false));
+        iter::once((texts.company_text.into(), true))
+            .chain(start)
+            .collect()
+    };
+    // A tooltip that waits would come over the text.
+    let open = view
+        .upgrade()
+        .is_some_and(|view| view.read(cx).text.is_some());
+    let view = view.clone();
+    div()
+        .id("text")
+        // The icon ends where the numbers end.
+        .mr(u(-7.0))
+        .child(
+            Button::icon("open", Icon::Page, lines[0].0.clone())
+                .look(Look::Small)
+                .disabled(value.is_empty())
+                .on_press(move |_, window, cx| {
+                    // The view can be closed already.
+                    let _ = view.update(cx, |view, cx| view.open_text(row, column, window, cx));
+                }),
+        )
+        .when(!open, |button| {
+            button
+                .tooltip(move |_, cx| tooltip_with_lines(lines.clone(), cx))
+                .tooltip_show_delay(TOOLTIP_DELAY)
+        })
+}
+
 fn table_row(
     index: usize,
     row: &Row,
     scale: Scale,
     marks: &[Mark],
+    view: &WeakEntity<ReportView>,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let colors = theme(cx);
@@ -888,6 +1003,9 @@ fn table_row(
         match value {
             None if row.heading => place,
             None => place.text_color(colors.text_3).child(MISSING),
+            Some(value) if value.is_empty() || value.whole.is_some() => {
+                place.child(text_button((index, column), value, view, cx))
+            }
             Some(value) => {
                 let unit = value.unit.as_deref();
                 let exact = if value.numeric {

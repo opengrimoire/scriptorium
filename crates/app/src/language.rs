@@ -340,6 +340,10 @@ texts! {
     other_sections: "More", "Más";
     no_section: "Without a section", "Sin sección";
     no_numbers: "No extracted numbers yet", "Aún no hay números extraídos";
+    company_text: "Text of the company", "Texto de la empresa";
+    left_empty: "The company left it empty", "La empresa lo dejó vacío";
+    text_picture: "Picture, only in the original", "Imagen, solo en el original";
+    text_cut: "The rest is in the original", "El resto está en el original";
     earlier: "Earlier quarter", "Trimestre anterior";
     later: "Later quarter", "Trimestre siguiente";
     above: "Company above", "Empresa de arriba";
