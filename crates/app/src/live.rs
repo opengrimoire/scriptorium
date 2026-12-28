@@ -1,7 +1,9 @@
 //! Where a run is in its pipeline, from its log.
 
 use jiff::{SignedDuration, Timestamp};
-use scriptorium_protocol::{Each, Entry, Event, Pipeline, Run, RunState, Source, StepKind};
+use scriptorium_protocol::{
+    Each, Entry, Event, Pipeline, Run, RunState, Source, StepKind, StopReason,
+};
 
 use crate::ui::Status;
 
@@ -285,6 +287,91 @@ impl Count {
     }
 }
 
+/// How far a run is with one report, as its mark in the progress shows it. The parts go from 0 to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Advance {
+    /// The position of the report, from zero.
+    pub report: u32,
+    /// The part that is done.
+    pub done: f32,
+    /// Where the step that stopped the run ends. It starts at `done`.
+    pub stopped: Option<f32>,
+}
+
+impl Advance {
+    /// Finds how far the run is with the report of now. `pipeline` has only the steps of a run. A finished run has
+    /// no report of now, and neither has one that a person stopped between two reports.
+    pub fn of(
+        run: &Run,
+        count: &Count,
+        log: &[Entry],
+        pipeline: &Pipeline,
+        now: Timestamp,
+    ) -> Option<Self> {
+        let at = |report, done, stopped| {
+            Some(Self {
+                report,
+                done,
+                stopped,
+            })
+        };
+        let stop = match run.state {
+            RunState::Finished => return None,
+            RunState::Review => return at(count.now(), 1.0, None),
+            RunState::Stopped { reason } => Some(reason),
+            RunState::Requesting | RunState::Waiting { .. } | RunState::Resting { .. } => None,
+        };
+        let begun = log
+            .iter()
+            .rposition(|entry| matches!(entry.event, Event::Saved { .. } | Event::Skipped { .. }))
+            .map_or(0, |ended| ended + 1);
+        let first = log[begun..].iter().find_map(|entry| match entry.event {
+            Event::Request { step, .. } => Some(usize::from(step)),
+            Event::Waited { step, .. } => step.map(usize::from),
+            _ => None,
+        });
+        let place = Place::of(log, pipeline);
+        let (first, step) = match (first, place.step, stop) {
+            (Some(first), Some(step), _) => (first, step),
+            (_, _, None) => return at(count.now(), 0.0, None),
+            (_, _, Some(StopReason::Person)) => return None,
+            // The run could not even start with the next report.
+            (_, _, Some(_)) => (0, 0),
+        };
+        if count.now() >= count.all {
+            return None;
+        }
+        // The steps on this computer take no time, so only the requests count, with their waits.
+        let length = |until: usize| {
+            pipeline
+                .steps
+                .iter()
+                .take(until)
+                .skip(first)
+                .filter(|step| step.kind.is_request())
+                .map(|step| f64::from(step.wait_times.max(1)))
+                .sum::<f64>()
+        };
+        let all = length(pipeline.steps.len());
+        // The result is a part of a drawing.
+        #[allow(clippy::cast_possible_truncation)]
+        let part = |length: f64| {
+            if all > 0.0 {
+                (length / all).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            }
+        };
+        let (before, after) = (part(length(step)), part(length(step + 1)));
+        if stop.is_some() {
+            return at(count.now(), before, Some(after));
+        }
+        // The wait of a step is before it.
+        let waited = place.waited(now).unwrap_or(1.0);
+        at(count.now(), before + (after - before) * waited, None)
+    }
+}
+
 /// The pipeline with only the steps that a run does. Another program does the other ones, after it.
 pub fn of_a_run(pipeline: &Pipeline) -> Pipeline {
     let mut pipeline = pipeline.clone();
@@ -294,7 +381,7 @@ pub fn of_a_run(pipeline: &Pipeline) -> Pipeline {
 
 #[cfg(test)]
 mod tests {
-    use scriptorium_protocol::{Check, StopReason};
+    use scriptorium_protocol::Check;
 
     use super::*;
     use crate::samples;
@@ -473,6 +560,70 @@ mod tests {
         assert_eq!(count(1, 1).left(), 3);
         assert_eq!(count(3, 0).groups_left(&[2, 3]), [2]);
         assert_eq!(count(1, 0).laps(&[]), None);
+    }
+
+    #[test]
+    fn the_mark_of_a_report_grows_with_its_steps() {
+        let mut pipeline = pipeline();
+        for step in &mut pipeline.steps {
+            step.wait_times = 1;
+        }
+        let at = |state: RunState, saved: u32, events: &[Event], seconds: i64| {
+            let run = Run {
+                saved,
+                ..samples::run(1, state)
+            };
+            let log = log(events);
+            let now = Timestamp::from_second(seconds).unwrap();
+            Advance::of(&run, &Count::of(&run, &log), &log, &pipeline, now)
+                .map(|advance| (advance.report, advance.done, advance.stopped))
+        };
+        let works = RunState::Requesting;
+        assert_eq!(
+            at(works.clone(), 0, &[Event::Started], 0),
+            Some((0, 0.0, None))
+        );
+        // Four requests, and half of the wait for the second one is over.
+        let waits = [ask(0), wait(1)];
+        assert_eq!(at(works.clone(), 0, &waits, 20), Some((0, 0.375, None)));
+        assert_eq!(
+            at(works.clone(), 0, &[ask(0), wait(1), ask(1)], 0),
+            Some((0, 0.5, None))
+        );
+        // The next report of a group starts at its page, and its mark starts empty.
+        let next = [ask(3), saved(), wait(2)];
+        assert_eq!(at(works.clone(), 1, &next, 0), Some((1, 0.0, None)));
+        assert_eq!(at(works, 1, &next, 20), Some((1, 0.25, None)));
+        assert_eq!(at(RunState::Review, 1, &next[..2], 0), Some((0, 1.0, None)));
+        assert_eq!(at(RunState::Finished, 3, &next[..2], 0), None);
+    }
+
+    #[test]
+    fn a_stop_marks_only_its_step() {
+        let mut pipeline = pipeline();
+        for step in &mut pipeline.steps {
+            step.wait_times = 1;
+        }
+        let at = |reason, events: &[Event]| {
+            let run = samples::run(1, RunState::Stopped { reason });
+            let mut events = events.to_vec();
+            events.push(Event::Stopped {
+                reason,
+                detail: None,
+            });
+            let log = log(&events);
+            let now = Timestamp::UNIX_EPOCH;
+            Advance::of(&run, &Count::of(&run, &log), &log, &pipeline, now)
+                .map(|advance| (advance.done, advance.stopped))
+        };
+        let refused = at(StopReason::Refused, &[ask(0), wait(1), ask(1)]);
+        assert_eq!(refused, Some((0.25, Some(0.5))));
+        // Between two reports, only a problem has a mark.
+        assert_eq!(at(StopReason::Person, &[ask(3), saved()]), None);
+        assert_eq!(
+            at(StopReason::Disk, &[ask(3), saved()]),
+            Some((0.0, Some(0.25)))
+        );
     }
 
     #[test]

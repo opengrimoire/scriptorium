@@ -17,7 +17,7 @@ use scriptorium_protocol::{
 
 use crate::assets::Icon;
 use crate::language::{Language, REPORTS, REQUESTS, Texts, group, language, size, texts};
-use crate::live::{Count, Pause, Place};
+use crate::live::{Advance, Count, Pause, Place, of_a_run};
 use crate::pipelines::{Live, diagram};
 use crate::scroll::{Area, Scrollbar};
 use crate::store::Store;
@@ -34,6 +34,8 @@ const CLOCK: f32 = 72.0;
 const TARGET: f32 = 150.0;
 /// Most reports that have a mark of their own in the progress. More of them share one bar.
 const MARKS: u32 = 40;
+/// Shortest mark of the step that stopped a run.
+const STOP_MARK: f32 = 4.0;
 
 /// Where the view wants to go.
 pub enum RunsEvent {
@@ -374,6 +376,10 @@ impl RunsView {
             && matches!(run.state, RunState::Stopped { reason } if reason != StopReason::Person);
         let count = Count::of(run, &self.log);
         let left = self.time_left(run, &count, cx);
+        let current = self.source(run, cx).and_then(|source| {
+            let pipeline = of_a_run(&source.pipeline);
+            Advance::of(run, &count, &self.log, &pipeline, Timestamp::now())
+        });
         let live = self.source(run, cx).map(|source| {
             let live = Live {
                 place: Place::of(&self.log, &source.pipeline),
@@ -461,7 +467,7 @@ impl RunsView {
                                 )
                             }),
                     )
-                    .child(reports(run, &count, now, left, language, colors))
+                    .child(reports(run, &count, current, now, left, language, colors))
                     .child(
                         div()
                             .flex()
@@ -556,6 +562,7 @@ fn progress(run: &Run, texts: &Texts) -> String {
 fn reports(
     run: &Run,
     count: &Count,
+    current: Option<Advance>,
     name: Option<String>,
     time_left: Option<f64>,
     language: Language,
@@ -575,29 +582,52 @@ fn reports(
         .then(|| format!("{}: {}", texts.skipped, group(u64::from(count.skipped))));
     // The numbers are small.
     #[allow(clippy::cast_precision_loss)]
-    let part = ended as f32 / count.all.max(1) as f32;
+    let one = 1.0 / count.all.max(1) as f32;
     let now = tone(&run.state, colors);
-    let mark = || div().h_full().rounded(u(3.0));
+    let filled = |part: f32, color: Hsla| {
+        div()
+            .flex_none()
+            .h_full()
+            .w(relative(part))
+            .rounded(u(3.0))
+            .bg(color)
+    };
+    // The report of now. What was done before a stop keeps the color of the saved ones.
+    let advance = |advance: Advance, of: f32| match advance.stopped {
+        None => vec![filled(advance.done * of, now)],
+        Some(end) => vec![
+            filled(advance.done * of, colors.ink),
+            filled((end - advance.done) * of, now).min_w(u(STOP_MARK)),
+        ],
+    };
+    let mark = || {
+        div()
+            .flex_1()
+            .h_full()
+            .flex()
+            .overflow_hidden()
+            .rounded(u(3.0))
+            .bg(colors.rule)
+    };
     let marks = if count.all <= MARKS {
         (0..count.all)
-            .map(|index| {
-                mark()
-                    .flex_1()
-                    .bg(if index == count.now() && !run.state.is_over() {
-                        now
-                    } else if index < ended {
-                        colors.ink
-                    } else {
-                        colors.rule
-                    })
+            .map(|index| match current {
+                Some(current) if current.report == index => mark().children(advance(current, 1.0)),
+                _ if index < ended => mark().bg(colors.ink),
+                _ => mark(),
             })
             .collect()
     } else {
+        // In a review, the report of now is one of the saved ones.
+        let before = current.map_or(ended, |current| current.report);
         vec![
             mark()
-                .flex_1()
-                .bg(colors.rule)
-                .child(mark().w(relative(part)).bg(colors.ink)),
+                .child(filled(before as f32 * one, colors.ink))
+                .children(
+                    current
+                        .into_iter()
+                        .flat_map(|current| advance(current, one)),
+                ),
         ]
     };
     div()
