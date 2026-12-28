@@ -5,6 +5,7 @@ use serde::de::DeserializeOwned;
 
 use scriptorium_protocol::{Each, Localized, Pipeline, Quarter, ScriptState, Seconds};
 
+use crate::check::Rules;
 use crate::{Error, Result};
 
 /// The limit of a source, below what we know or believe that its server accepts.
@@ -72,6 +73,8 @@ pub struct Definition {
     pub client: Option<String>,
     /// The companies, if the file of the source lists them.
     pub companies: Vec<CompanyFile>,
+    /// How its numbers relate to each other, if this program checks them.
+    pub rules: Option<Rules>,
 }
 
 impl Definition {
@@ -159,6 +162,7 @@ pub fn sources(practice: bool) -> Result<Vec<Definition>> {
             "practice",
             include_str!("../../../sources/practice/source.toml"),
             Some(include_str!("../../../sources/practice/companies.toml")),
+            Some(include_str!("../../../sources/practice/checks.toml")),
             PRACTICE,
         )?]);
     }
@@ -167,12 +171,14 @@ pub fn sources(practice: bool) -> Result<Vec<Definition>> {
             "sec",
             include_str!("../../../sources/sec/source.toml"),
             None,
+            None,
             SEC,
         )?,
         definition(
             "cnbv",
             include_str!("../../../sources/cnbv/source.toml"),
             Some(include_str!("../../../sources/cnbv/companies.toml")),
+            Some(include_str!("../../../sources/cnbv/checks.toml")),
             CNBV,
         )?,
     ])
@@ -205,6 +211,7 @@ fn definition(
     id: &'static str,
     source: &str,
     companies: Option<&str>,
+    rules: Option<&str>,
     limit: Limit,
 ) -> Result<Definition> {
     let file: SourceFile = parse(id, source)?;
@@ -225,6 +232,7 @@ fn definition(
         client: file.client,
         datasets: file.datasets,
         companies: companies.company,
+        rules: rules.map(|text| Rules::read(id, text)).transpose()?,
     })
 }
 
@@ -266,7 +274,8 @@ fn within(limit: Limit, mut pipeline: Pipeline) -> std::result::Result<Pipeline,
     Ok(pipeline)
 }
 
-fn parse<T: DeserializeOwned>(what: &str, text: &str) -> Result<T> {
+/// Reads a tracked file.
+pub(crate) fn parse<T: DeserializeOwned>(what: &str, text: &str) -> Result<T> {
     toml::from_str(text).map_err(Error::form(what))
 }
 

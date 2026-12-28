@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use scriptorium_protocol::{
-    Command, Entry, Event, Plan, Quarter, Run, RunId, RunState, StopReason, Target,
+    Check, Command, Entry, Event, Finding, Plan, Quarter, Run, RunId, RunState, StopReason, Target,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -23,7 +23,7 @@ use crate::{Error, Result};
 const BUSY: Duration = Duration::from_secs(10);
 
 /// The changes of the form of the records, in order. An old file gets the ones that it does not have.
-const FORMS: [&str; 2] = ["
+const FORMS: [&str; 3] = ["
 CREATE TABLE listings (
     source TEXT NOT NULL,
     report TEXT NOT NULL,
@@ -110,6 +110,18 @@ CREATE TABLE others (
     run INTEGER NOT NULL REFERENCES runs (id),
     PRIMARY KEY (source, report)
 ) STRICT;
+", "
+-- What the checks of an original gave. The program can always make it again from the files.
+CREATE TABLE checks (
+    source TEXT NOT NULL,
+    report TEXT NOT NULL,
+    at TEXT NOT NULL,
+    -- It changes when the rules or the compared reports change, so an old result is not used.
+    basis TEXT NOT NULL,
+    result TEXT NOT NULL,
+    findings TEXT NOT NULL,
+    PRIMARY KEY (source, report)
+) STRICT;
 "];
 
 /// A report that a source listed.
@@ -173,6 +185,19 @@ impl File {
     pub fn name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or_default()
     }
+}
+
+/// What the checks of an original gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checked {
+    /// Identifier at the source.
+    pub report: String,
+    /// Text of the rules and the reports that gave the result.
+    pub basis: String,
+    /// The result.
+    pub check: Check,
+    /// The first numbers that do not agree.
+    pub findings: Vec<Finding>,
 }
 
 /// When a source got its last request.
@@ -393,6 +418,53 @@ impl Records {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Returns what the checks of a source gave.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the records cannot be read.
+    pub fn checks(&self, source: &str) -> Result<Vec<Checked>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT report, basis, result, findings FROM checks WHERE source = ?1")?;
+        let rows = statement.query_map([source], |row| {
+            Ok(Checked {
+                report: row.get(0)?,
+                basis: row.get(1)?,
+                check: row.get::<_, Json<Check>>(2)?.0,
+                findings: row.get::<_, Json<Vec<Finding>>>(3)?.0,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Keeps what the checks of some originals gave, instead of their earlier results.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the records cannot be written.
+    pub fn set_checks(&mut self, source: &str, at: Timestamp, results: &[Checked]) -> Result<()> {
+        self.change(|transaction| {
+            let mut statement = transaction.prepare(
+                "INSERT INTO checks (source, report, at, basis, result, findings)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (source, report) DO UPDATE SET
+                 at = ?3, basis = ?4, result = ?5, findings = ?6",
+            )?;
+            for result in results {
+                statement.execute(params![
+                    source,
+                    result.report,
+                    at.to_string(),
+                    result.basis,
+                    json(&result.check)?,
+                    json(&result.findings)?,
+                ])?;
+            }
+            Ok(())
+        })
     }
 
     /// Returns when a source got its last request, if it got any.
@@ -898,6 +970,14 @@ fn add_bytes(transaction: &Transaction<'_>, run: RunId, bytes: u64) -> Result<()
         params![run, bytes],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+impl Records {
+    /// Forgets all results, as in the records of a version without checks.
+    pub fn forget_checks(&mut self) -> Result<()> {
+        self.change(|transaction| Ok(transaction.execute_batch("DELETE FROM checks")?))
+    }
 }
 
 #[cfg(test)]

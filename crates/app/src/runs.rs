@@ -11,7 +11,7 @@ use gpui::{
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use scriptorium_protocol::{
-    Ask, Catalog, Command, Entry, Event, FailureKind, Order, Reply, ReportKey, Run, RunId,
+    Ask, Catalog, Check, Command, Entry, Event, FailureKind, Order, Reply, ReportKey, Run, RunId,
     RunState, Source, StopReason, Target,
 };
 
@@ -671,6 +671,10 @@ fn describe(
             format!("{} {}", texts.saved, size(*bytes)),
             Some(path.clone()),
         ),
+        Event::Checked { check } => match check {
+            Check::Unread { reason } => (texts.unread.to_owned(), Some(sentence(reason))),
+            Check::Done { passed, failed } => (language.checks(*passed, *failed), None),
+        },
         Event::Skipped { kind } => (texts.skipped.to_owned(), Some(kind.clone())),
         Event::ReviewAsked => (texts.review_asked.to_owned(), None),
         Event::Accepted => (texts.accepted.to_owned(), None),
@@ -703,6 +707,9 @@ fn line(
         } => colors.text,
         Event::Stopped { reason, .. } => stop_tone(*reason, colors),
         Event::Waited { .. } => colors.text_2,
+        Event::Checked {
+            check: Check::Unread { .. } | Check::Done { failed: 1.., .. },
+        } => colors.caution,
         _ => colors.text,
     };
     let detail = detail.map(SharedString::from);

@@ -9,14 +9,14 @@ use gpui::{
     uniform_list,
 };
 use scriptorium_protocol::{
-    Ask, CellState, Company, FailureKind, Reply, Report, ReportKey, ReportState, Row, Section,
-    Statement, Table,
+    Ask, Check, Company, FailureKind, PlacedFinding, Reply, Report, ReportKey, ReportState, Row,
+    Section, Sections, Statement, Table,
 };
 
 use crate::assets::Icon;
 use crate::cells::sample;
 use crate::copy::{CopyError, FileCopy, plain_name};
-use crate::figures::{MISSING, Scale, currency, period, shown};
+use crate::figures::{MISSING, Scale, amount, currency, period, shown};
 use crate::language::{language, size, texts};
 use crate::scroll::{Area, Scroll, Scrollbar};
 use crate::steps::{Spot, Ways, heading};
@@ -24,7 +24,7 @@ use crate::store::{Answer, Link, Store};
 use crate::theme::{theme, u};
 use crate::ui::{
     Button, CLOSE_SPACE, PATIENCE, ROW, Status, TOOLTIP_DELAY, TextStyles, in_the_middle,
-    open_page, sentence, tooltip_with_title,
+    open_page, sentence, tooltip_with_lines, tooltip_with_title,
 };
 
 /// Width of the list of sections.
@@ -43,6 +43,8 @@ const BESIDE_TABLE: f32 = 12.0;
 const SAVED: Duration = Duration::from_millis(1600);
 /// Digits of the checksum that fit on a line.
 const SHORT_CHECKSUM: usize = 12;
+/// Findings that the tooltip of the state lists.
+const FINDINGS: usize = 6;
 
 /// Data that comes from the collector.
 enum Loaded<T> {
@@ -76,10 +78,18 @@ struct Shown {
     scale: Scale,
 }
 
+/// A number of a table that does not agree with another one.
+struct Mark {
+    row: usize,
+    column: usize,
+    /// What it does not agree with.
+    words: SharedString,
+}
+
 /// What is visible of a report. It changes as a whole, so that numbers never appear with the name of another quarter.
 struct Page {
     key: ReportKey,
-    sections: Loaded<Rc<Vec<Section>>>,
+    sections: Loaded<Rc<Sections>>,
     /// The section of the table.
     chosen: Option<Section>,
     table: Loaded<Rc<Shown>>,
@@ -87,7 +97,7 @@ struct Page {
 
 impl Page {
     /// A page without a table.
-    fn new(key: ReportKey, sections: Loaded<Rc<Vec<Section>>>) -> Self {
+    fn new(key: ReportKey, sections: Loaded<Rc<Sections>>) -> Self {
         Self {
             key,
             sections,
@@ -236,7 +246,7 @@ impl ReportView {
         if self.page.key == self.key
             && let Loaded::Here(sections) = &self.page.sections
         {
-            self.page.chosen = same_section(sections, self.wanted.as_ref()).cloned();
+            self.page.chosen = same_section(&sections.sections, self.wanted.as_ref()).cloned();
             self.page.table = Loaded::Waiting;
         } else {
             self.page = Page::new(self.key.clone(), Loaded::Waiting);
@@ -304,7 +314,7 @@ impl ReportView {
 async fn read_page(
     store: &Entity<Store>,
     key: ReportKey,
-    sections: Option<Rc<Vec<Section>>>,
+    sections: Option<Rc<Sections>>,
     wanted: Option<&Section>,
     cx: &mut gpui::AsyncApp,
 ) -> Page {
@@ -322,12 +332,12 @@ async fn read_page(
                 Ok(Reply::Sections(sections)) if sections.sections.is_empty() => {
                     return Page::new(key, Loaded::Nothing);
                 }
-                Ok(Reply::Sections(sections)) => Rc::new(sections.sections),
+                Ok(Reply::Sections(sections)) => Rc::new(sections),
                 answer => return Page::new(key, Loaded::Failed(failed(answer))),
             }
         }
     };
-    let chosen = same_section(&sections, wanted).cloned();
+    let chosen = same_section(&sections.sections, wanted).cloned();
     let table = match &chosen {
         None => Loaded::Nothing,
         Some(section) => {
@@ -518,14 +528,7 @@ impl ReportView {
                     .note()
                     .numbers()
                     .text_color(colors.text_2)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(u(6.0))
-                            .child(sample(CellState::Report(report.state), colors))
-                            .child(texts.cell(CellState::Report(report.state)).0),
-                    )
+                    .child(self.state(report, cx))
                     .children(facts)
                     .children(report.checksum.clone().map(|checksum| {
                         let short: String = checksum.chars().take(SHORT_CHECKSUM).collect();
@@ -538,6 +541,99 @@ impl ReportView {
                             .tooltip_show_delay(TOOLTIP_DELAY)
                     })),
             )
+    }
+
+    /// The findings of the visible report.
+    fn findings(&self) -> &[PlacedFinding] {
+        match &self.page.sections {
+            Loaded::Here(sections) => &sections.findings,
+            _ => &[],
+        }
+    }
+
+    /// What a number does not agree with, in words.
+    fn words(&self, placed: &PlacedFinding, cx: &App) -> SharedString {
+        let quarter = placed.finding.earlier.as_ref().and_then(|earlier| {
+            let key = ReportKey {
+                report: earlier.clone(),
+                ..self.page.key.clone()
+            };
+            self.report(&key, cx).map(|(_, report)| report.quarter)
+        });
+        texts(cx).finding(&placed.finding, quarter).into()
+    }
+
+    /// The state of the report, and in its tooltip what the checks gave.
+    fn state(&self, report: &Report, cx: &App) -> impl IntoElement + use<> {
+        let colors = theme(cx);
+        let texts = texts(cx);
+        let language = language(cx);
+        let cell = report.cell();
+        let (mut name, help) = texts.cell(cell);
+        let shown;
+        let mut lines: Vec<(SharedString, bool)> = Vec::new();
+        match &report.check {
+            Some(Check::Done { passed, failed }) => {
+                shown = language.checks(*passed, *failed);
+                name = &shown;
+                if *failed == 0 {
+                    lines.push((texts.agrees_with_itself.into(), false));
+                }
+                for placed in self.findings().iter().take(FINDINGS) {
+                    let finding = &placed.finding;
+                    let label = placed.label.as_ref().unwrap_or(&finding.tag);
+                    let (length, end) = period(&finding.period, language);
+                    let when = length
+                        .into_iter()
+                        .chain([end])
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    lines.push((format!("{label} ({when})").into(), true));
+                    lines.push((amount(&finding.stated, Some(&finding.unit)).into(), false));
+                    lines.push((self.words(placed, cx), false));
+                }
+                let listed = self.findings().len().min(FINDINGS);
+                let more = usize::try_from(*failed)
+                    .unwrap_or(usize::MAX)
+                    .saturating_sub(listed);
+                if more > 0 && listed > 0 {
+                    lines.push((format!("+ {more}").into(), false));
+                }
+            }
+            Some(Check::Unread { reason }) => {
+                lines.push((texts.unread.into(), true));
+                lines.push((sentence(reason).into(), false));
+            }
+            None => {}
+        }
+        if lines.is_empty() {
+            lines.push((help.into(), false));
+        }
+        let name = SharedString::from(name.to_owned());
+        div()
+            .id("state")
+            .flex()
+            .items_center()
+            .gap(u(6.0))
+            .child(sample(cell, colors))
+            .child(name)
+            .tooltip(move |_, cx| tooltip_with_lines(lines.clone(), cx))
+            .tooltip_show_delay(TOOLTIP_DELAY)
+    }
+
+    /// The numbers of the visible table that do not agree with others, with the reasons.
+    fn marks(&self, role: &str, cx: &App) -> Vec<Mark> {
+        let mut marks = Vec::new();
+        for placed in self.findings() {
+            let words = self.words(placed, cx);
+            let here = placed.cells.iter().filter(|cell| cell.role == role);
+            marks.extend(here.map(|cell| Mark {
+                row: cell.row,
+                column: cell.column,
+                words: words.clone(),
+            }));
+        }
+        marks
     }
 
     fn copy_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -563,11 +659,13 @@ impl ReportView {
 
     fn section_list(
         &self,
-        sections: &Rc<Vec<Section>>,
+        sections: &Rc<Sections>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = theme(cx);
         let texts = texts(cx);
+        let findings = &sections.findings;
+        let sections = &sections.sections;
         let mut statements: Vec<usize> = (0..sections.len())
             .filter(|index| sections[*index].statement.is_some())
             .collect();
@@ -590,6 +688,10 @@ impl ReportView {
                 .chosen
                 .as_ref()
                 .is_some_and(|chosen| chosen.role == section.role);
+            let disagrees = findings
+                .iter()
+                .flat_map(|finding| &finding.cells)
+                .any(|cell| cell.role == section.role);
             let title = if section.title.is_empty() {
                 name.clone()
             } else {
@@ -619,7 +721,17 @@ impl ReportView {
                 }))
                 .tooltip(move |_, cx| crate::ui::tooltip(title.clone(), cx))
                 .tooltip_show_delay(TOOLTIP_DELAY)
-                .child(div().min_w_0().truncate().child(name))
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .when(disagrees, |item| {
+                    item.child(
+                        div()
+                            .flex_none()
+                            .ml(u(8.0))
+                            .size(u(6.0))
+                            .rounded_full()
+                            .bg(colors.caution),
+                    )
+                })
         };
         let statements: Vec<_> = statements
             .into_iter()
@@ -669,6 +781,7 @@ impl ReportView {
         #[allow(clippy::cast_precision_loss)]
         let width = LABELS + shown.table.periods.len() as f32 * PERIOD;
         let rows = shown.clone();
+        let marks = self.marks(&shown.table.role, cx);
         // The scrollbars have their own space at the right and at the bottom, so they never cover a
         // number.
         place
@@ -699,7 +812,7 @@ impl ReportView {
                                         range
                                             .filter_map(|index| {
                                                 let row = rows.table.rows.get(index)?;
-                                                Some(table_row(index, row, rows.scale, cx))
+                                                Some(table_row(index, row, rows.scale, &marks, cx))
                                             })
                                             .collect::<Vec<_>>()
                                     }
@@ -753,7 +866,13 @@ fn table_header(shown: &Shown, cx: &App) -> impl IntoElement + use<> {
         }))
 }
 
-fn table_row(index: usize, row: &Row, scale: Scale, cx: &App) -> impl IntoElement + use<> {
+fn table_row(
+    index: usize,
+    row: &Row,
+    scale: Scale,
+    marks: &[Mark],
+    cx: &App,
+) -> impl IntoElement + use<> {
     let colors = theme(cx);
     let strong = row.heading || row.total;
     let label = SharedString::from(row.label.clone());
@@ -770,14 +889,22 @@ fn table_row(index: usize, row: &Row, scale: Scale, cx: &App) -> impl IntoElemen
             None if row.heading => place,
             None => place.text_color(colors.text_3).child(MISSING),
             Some(value) => {
-                let exact = match &value.unit {
-                    Some(unit) => format!("{} {unit}", value.text),
-                    None => value.text.clone(),
+                let unit = value.unit.as_deref();
+                let exact = if value.numeric {
+                    amount(&value.text, unit)
+                } else {
+                    value.text.clone()
                 };
-                let tag = value_tag.clone();
+                let mut lines = vec![(exact.into(), true), (value_tag.clone(), false)];
+                let of_value = marks
+                    .iter()
+                    .filter(|mark| (mark.row, mark.column) == (index, column));
+                lines.extend(of_value.map(|mark| (mark.words.clone(), false)));
+                let disagrees = lines.len() > 2;
                 place
+                    .when(disagrees, |place| place.text_color(colors.caution))
                     .child(div().truncate().child(shown(value, scale)))
-                    .tooltip(move |_, cx| tooltip_with_title(exact.clone(), tag.clone(), cx))
+                    .tooltip(move |_, cx| tooltip_with_lines(lines.clone(), cx))
                     .tooltip_show_delay(TOOLTIP_DELAY)
             }
         }

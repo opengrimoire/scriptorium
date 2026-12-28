@@ -64,3 +64,15 @@ kind = "save"
 each = "report"
 name = { en = "Save", es = "Guardar" }
 detail = { en = "Writes the file unchanged, with its checksum. Only then can the next request go out.", es = "Escribe el archivo sin cambios, con su suma de verificación. Solo entonces puede salir la siguiente solicitud." }
+
+[[pipeline.steps]]
+kind = "read"
+each = "report"
+name = { en = "Read", es = "Leer" }
+detail = { en = "Reads each number of the saved file, its unit and its period. It sends no request.", es = "Lee cada número del archivo guardado, su unidad y su periodo. No envía ninguna solicitud." }
+
+[[pipeline.steps]]
+kind = "check"
+each = "report"
+name = { en = "Check", es = "Revisar" }
+detail = { en = "Compares each total with its lines, and the numbers with those of earlier reports. Mexico has no second source, so a report can only agree with itself and with the others of its company. The run goes on, also if something does not agree.", es = "Compara cada total con sus líneas, y los números con los de reportes anteriores. México no tiene una segunda fuente, así que un reporte solo puede coincidir consigo mismo y con los otros de su empresa. La ejecución sigue, aunque algo no coincida." }

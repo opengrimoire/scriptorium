@@ -36,6 +36,7 @@ pub fn paint_cell(
     let opacity = if dimmed { DIMMED } else { 1.0 };
     let radius = px(2.0 * scale);
     let ink = colors.ink.opacity(opacity);
+    let caution = colors.caution.opacity(opacity);
     let dot = |diameter: f32, color, window: &mut Window| {
         let diameter = px(diameter * scale);
         let place = Bounds::new(
@@ -49,8 +50,9 @@ pub fn paint_cell(
             (ink, BorderStyle::Solid)
         }
         CellState::Report(_) => (colors.rule_strong.opacity(opacity), BorderStyle::Solid),
+        CellState::Failed => (caution, BorderStyle::Solid),
         CellState::Expected => (colors.rule_strong.opacity(opacity), BorderStyle::Dashed),
-        CellState::Absent => (colors.caution.opacity(opacity), BorderStyle::Solid),
+        CellState::Absent => (caution, BorderStyle::Solid),
         CellState::Unlisted => return dot(DOT, colors.rule_strong.opacity(opacity), window),
     };
     if let CellState::Report(report) = state {
@@ -74,6 +76,9 @@ pub fn paint_cell(
         edge,
         style,
     ));
+    if state == CellState::Failed {
+        window.paint_quad(fill(bounds, caution).corner_radii(radius));
+    }
     if state == CellState::Absent {
         let mut line = PathBuilder::stroke(px(1.0));
         line.move_to(point(bounds.left() + px(1.0), bounds.bottom() - px(1.0)));

@@ -461,6 +461,11 @@ pub fn tooltip_with_title(
     cx.new(|_| Tooltip { lines }).into()
 }
 
+/// A tooltip with several lines. The strong ones are the data, and the others explain it.
+pub fn tooltip_with_lines(lines: Vec<(SharedString, bool)>, cx: &mut App) -> AnyView {
+    cx.new(|_| Tooltip { lines }).into()
+}
+
 /// A `?` that explains something in its tooltip.
 pub fn help(id: impl Into<ElementId>, text: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
     let colors = theme(cx);

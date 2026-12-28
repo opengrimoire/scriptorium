@@ -85,7 +85,7 @@ fn lines(catalog: &Catalog, choice: &Choice) -> Vec<Line> {
             };
             let mut lines: Vec<_> = company
                 .reports_of(target.quarter)
-                .map(|report| line(CellState::Report(report.state), Some(report.clone())))
+                .map(|report| line(report.cell(), Some(report.clone())))
                 .collect();
             if lines.is_empty() {
                 lines.push(line(state, None));

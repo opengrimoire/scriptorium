@@ -44,12 +44,14 @@ detail = { en = "Writes the files unchanged, with their checksums.", es = "Escri
 
 [[pipeline.steps]]
 kind = "read"
+elsewhere = true
 each = "report"
 name = { en = "Read", es = "Leer" }
 detail = { en = "Reads each number, its unit, its period and its place in the document.", es = "Lee cada número, su unidad, su periodo y su lugar en el documento." }
 
 [[pipeline.steps]]
 kind = "check"
+elsewhere = true
 each = "report"
 name = { en = "Check", es = "Revisar" }
 detail = { en = "Compares the numbers with those of the SEC, and each total with its lines.", es = "Compara los números con los de la SEC, y cada total con sus líneas." }

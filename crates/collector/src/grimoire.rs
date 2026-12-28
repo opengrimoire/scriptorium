@@ -200,6 +200,7 @@ impl Grimoire {
             size: Some(self.size(&filing)?),
             checksum: main.map(|document| document.sha256.clone()),
             script: Some(SCRIPT.to_owned()),
+            check: None,
             id: filing.accession,
         })
     }

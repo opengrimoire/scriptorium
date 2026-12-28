@@ -1,0 +1,10 @@
+# How the invented numbers relate to each other. The names are those of the invented taxonomy.
+balance = { assets = "Assets", others = "EquityAndLiabilities" }
+
+[[sums]]
+total = "EquityAndLiabilities"
+add = ["Equity", "Liabilities"]
+
+[[changes]]
+balance = "Equity"
+change = "ChangesInEquity"

@@ -133,6 +133,9 @@ pub struct Step {
     /// The wait before each request, compared with the usual one.
     #[serde(default)]
     pub wait_times: u32,
+    /// Tells whether another program does the step later, and not the run.
+    #[serde(default)]
+    pub elsewhere: bool,
     /// Short name.
     pub name: Localized,
     /// What it asks and what it accepts as an answer.
@@ -400,6 +403,7 @@ mod tests {
             each,
             requests: u32::from(kind.is_request()),
             wait_times,
+            elsewhere: false,
             name: text.clone(),
             detail: text,
         }

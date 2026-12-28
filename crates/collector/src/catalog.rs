@@ -6,7 +6,7 @@ use std::path::Path;
 use jiff::civil::Date;
 use jiff::{Timestamp, ToSpan};
 use scriptorium_protocol::{
-    Catalog, Company, Disk, Expected, Problem, Region, Report, ReportState, Source,
+    Catalog, Check, Company, Disk, Expected, Problem, Region, Report, ReportState, Source,
 };
 
 use crate::config::Settings;
@@ -116,13 +116,15 @@ fn source(definition: Definition, records: &Records, now: Timestamp) -> Result<S
 /// Returns the companies of a source from the records of its lists and its originals.
 fn listed(definition: &Definition, records: &Records) -> Result<Vec<Company>> {
     let mut originals = by_report(records, definition.id)?;
+    let mut checks = checks(records, definition.id)?;
     let mut reports: HashMap<String, Vec<Report>> = HashMap::new();
     for listing in records.listings(definition.id)? {
         let original = originals.remove(&listing.report);
+        let check = checks.remove(&listing.report);
         reports
             .entry(listing.company.clone())
             .or_default()
-            .push(report(listing, original)?);
+            .push(report(listing, original, check)?);
     }
     if reports.is_empty() {
         return Ok(Vec::new());
@@ -143,7 +145,7 @@ fn listed(definition: &Definition, records: &Records) -> Result<Vec<Company>> {
         .collect())
 }
 
-fn report(listing: Listing, original: Option<Original>) -> Result<Report> {
+fn report(listing: Listing, original: Option<Original>, check: Option<Check>) -> Result<Report> {
     let day = listing.received.get(..10).unwrap_or_default();
     let sent: Date = day
         .parse()
@@ -151,10 +153,17 @@ fn report(listing: Listing, original: Option<Original>) -> Result<Report> {
     Ok(Report {
         id: listing.report,
         quarter: listing.quarter,
-        state: if original.is_some() {
-            ReportState::Saved
-        } else {
+        state: if original.is_none() {
             ReportState::Available
+        } else {
+            match check {
+                None | Some(Check::Unread { .. }) => ReportState::Saved,
+                Some(Check::Done {
+                    failed: 0,
+                    passed: 1..,
+                }) => ReportState::Checked,
+                Some(Check::Done { .. }) => ReportState::Read,
+            }
         },
         form: None,
         title: Some(listing.title),
@@ -166,6 +175,7 @@ fn report(listing: Listing, original: Option<Original>) -> Result<Report> {
         size: original.as_ref().map(|original| original.bytes),
         checksum: original.as_ref().map(|original| original.checksum.clone()),
         script: original.map(|original| original.script),
+        check,
     })
 }
 
@@ -176,6 +186,7 @@ fn with_lists(
     records: &Records,
 ) -> Result<Vec<Company>> {
     let mut originals = by_report(records, source)?;
+    let mut checks = checks(records, source)?;
     let mut listings: HashMap<String, Vec<Listing>> = HashMap::new();
     for listing in records.listings(source)? {
         listings
@@ -192,7 +203,8 @@ fn with_lists(
         for listing in listings.remove(&company.id).unwrap_or_default() {
             if !known.contains(&listing.report) {
                 let original = originals.remove(&listing.report);
-                let report = report(listing, original)?;
+                let check = checks.remove(&listing.report);
+                let report = report(listing, original, check)?;
                 // These lists have the form of a report where others have a title.
                 company.reports.push(Report {
                     form: report.title,
@@ -251,6 +263,14 @@ fn by_report(records: &Records, source: &str) -> Result<HashMap<String, Original
         .collect())
 }
 
+fn checks(records: &Records, source: &str) -> Result<HashMap<String, Check>> {
+    Ok(records
+        .checks(source)?
+        .into_iter()
+        .map(|checked| (checked.report, checked.check))
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use jiff::civil::date;
@@ -279,7 +299,7 @@ mod tests {
         let checked = Report {
             state: ReportState::Checked,
             sent: date(2015, 8, 1),
-            ..report(listing("new", "2015-Q2"), None).unwrap()
+            ..report(listing("new", "2015-Q2"), None, None).unwrap()
         };
         let company = Company {
             id: "alfa".to_owned(),

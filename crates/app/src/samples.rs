@@ -44,6 +44,7 @@ fn company(name: &str, reports: &[(&str, ReportState)], next: &str) -> Company {
                 size: Some(1000),
                 checksum: None,
                 script: None,
+                check: None,
             })
             .collect(),
         next: Some(Expected {
@@ -73,6 +74,7 @@ pub fn catalog() -> Catalog {
                 wait_times: 1,
                 name: text("File"),
                 detail: text("The file"),
+                elsewhere: false,
             }],
             shortest_wait: Seconds::whole(1),
             wait: WAIT,

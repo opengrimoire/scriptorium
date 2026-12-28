@@ -3,11 +3,15 @@
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
+use crate::PlacedFinding;
+
 /// The sections of a report, without their numbers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sections {
     /// The sections, in the order of the report.
     pub sections: Vec<Section>,
+    /// The first numbers that do not agree with others, if a check found any.
+    pub findings: Vec<PlacedFinding>,
 }
 
 /// A section of a report, for example its balance sheet.
@@ -66,6 +70,8 @@ pub struct Row {
     pub heading: bool,
     /// Tells whether the company shows the row as a total.
     pub total: bool,
+    /// Tells whether the numbers are of a part of the company, and not of the whole company.
+    pub part: bool,
     /// One value for each period. An empty one means that the section does not report it.
     pub values: Vec<Option<Value>>,
 }

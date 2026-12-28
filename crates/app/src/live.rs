@@ -77,6 +77,13 @@ impl Place {
                     .position(|step| step.kind == StepKind::Save);
                 place(Moment::Working, save)
             }
+            Event::Checked { .. } => {
+                let check = pipeline
+                    .steps
+                    .iter()
+                    .position(|step| step.kind == StepKind::Check);
+                place(Moment::Working, check)
+            }
             Event::ReviewAsked => place(Moment::Review, None),
             Event::Stopped { .. } => Self {
                 moment: Moment::Stopped,
@@ -241,15 +248,13 @@ impl Count {
 /// The pipeline with only the steps that a run does. Another program does the other ones, after it.
 pub fn of_a_run(pipeline: &Pipeline) -> Pipeline {
     let mut pipeline = pipeline.clone();
-    pipeline
-        .steps
-        .retain(|step| step.kind.is_request() || step.kind == StepKind::Save);
+    pipeline.steps.retain(|step| !step.elsewhere);
     pipeline
 }
 
 #[cfg(test)]
 mod tests {
-    use scriptorium_protocol::StopReason;
+    use scriptorium_protocol::{Check, StopReason};
 
     use super::*;
     use crate::samples;
@@ -289,6 +294,43 @@ mod tests {
 
     fn place(events: &[Event]) -> Place {
         Place::of(&log(events), &pipeline())
+    }
+
+    #[test]
+    fn a_run_checks_a_report_and_goes_back_for_the_next_one() {
+        let mut pipeline = pipeline();
+        let mut step = pipeline.steps[0].clone();
+        step.kind = StepKind::Check;
+        step.each = Each::Report;
+        pipeline.steps.push(step.clone());
+        step.elsewhere = true;
+        pipeline.steps.push(step);
+        // Another program does the last one, so it is not in the diagram of a run.
+        let of_run = of_a_run(&pipeline);
+        assert_eq!(of_run.steps.len(), 6);
+        let saved = Event::Saved {
+            path: String::new(),
+            bytes: 1,
+            checksum: String::new(),
+        };
+        let checked = Event::Checked {
+            check: Check::Done {
+                passed: 3,
+                failed: 1,
+            },
+        };
+        let wait = Event::Waited {
+            millis: 1000,
+            rest: false,
+            step: Some(2),
+        };
+        let place = |events: &[Event]| Place::of(&log(events), &of_run);
+        let now = place(&[ask(3), saved.clone(), checked.clone()]);
+        assert_eq!((now.moment, now.step), (Moment::Working, Some(5)));
+        assert_eq!(
+            place(&[ask(3), saved, checked, wait]).back,
+            Some(Each::Report)
+        );
     }
 
     fn ask(step: u16) -> Event {

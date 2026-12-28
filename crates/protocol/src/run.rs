@@ -3,7 +3,7 @@
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::{Estimate, Pipeline, Quarter, SourceId, Wait, Work};
+use crate::{Check, Estimate, Pipeline, Quarter, SourceId, Wait, Work};
 
 /// Number of an execution. It never changes and is never used again.
 pub type RunId = i64;
@@ -234,6 +234,11 @@ pub enum Event {
     Skipped {
         /// What the source calls the document.
         kind: String,
+    },
+    /// The numbers of the report were read and compared. The run goes on, also if some do not agree.
+    Checked {
+        /// What the checks gave.
+        check: Check,
     },
     /// The run waits for a person.
     ReviewAsked,

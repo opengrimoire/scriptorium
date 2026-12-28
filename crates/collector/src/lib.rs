@@ -4,6 +4,7 @@
 //! records, so a run lives longer than the connection that started it.
 
 pub mod catalog;
+pub mod check;
 pub mod cnbv;
 pub mod config;
 pub mod definitions;

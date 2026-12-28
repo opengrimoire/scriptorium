@@ -104,6 +104,22 @@ pub fn shown(value: &Value, scale: Scale) -> String {
     }
 }
 
+/// A whole number with its unit, such as `1,234.5 MXN`.
+pub fn amount(text: &str, unit: Option<&str>) -> String {
+    let number = shown(
+        &Value {
+            text: text.to_owned(),
+            numeric: true,
+            unit: None,
+        },
+        Scale::One,
+    );
+    match unit {
+        Some(unit) => format!("{number} {unit}"),
+        None => number,
+    }
+}
+
 /// The length of a period and its last day. A balance has only the day.
 pub fn period(period: &Period, language: Language) -> (Option<String>, String) {
     let length = period.start.map(|start| {
@@ -143,6 +159,7 @@ mod tests {
                     depth: 0,
                     heading: false,
                     total: false,
+                    part: false,
                     values: vec![Some(value.clone())],
                 })
                 .collect(),

@@ -4,6 +4,7 @@
 //! disagree.
 
 mod catalog;
+mod check;
 mod message;
 mod numbers;
 mod pipeline;
@@ -11,6 +12,7 @@ mod quarter;
 mod run;
 
 pub use catalog::*;
+pub use check::*;
 pub use message::*;
 pub use numbers::*;
 pub use pipeline::*;

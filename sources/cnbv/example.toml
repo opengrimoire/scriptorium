@@ -165,3 +165,33 @@ bytes = [
     "72 73 78 62 72 6c 5f 57 41 4c 4d 45 58 5f 32 30",
     "32 36 2d 33 2e 78 62 72 6c ec bd 5d 93 5d b7 91",
 ]
+
+# Three numbers of the same file. Their names are the ones of the statement. The file has no name for the scale,
+# because it writes the whole number. A "…" replaces the marks that are too long.
+[steps.read]
+scene = "read"
+title = "Estado de resultados"
+scale_note = "Pesos"
+rows = [
+    ["Ingresos", "248,828,309,000"],
+    ["Costo de ventas", "187,273,066,000"],
+    ["Utilidad bruta", "61,555,243,000"],
+]
+unit = "mxn"
+unit_mark = "…Currency"
+context = "HHA26E…"
+from = "2026-07-01"
+to = "2026-09-30"
+document = "…2026-3.xbrl"
+place = "HH5738…"
+
+# Both sides of the balance sheet of the same file, and a total with its lines.
+[steps.check]
+scene = "check"
+label = "Estado de situación financiera"
+source = "Pasivo y capital"
+second = "Activos"
+theirs = "518744619000"
+ours = "518744619000"
+total = ["Total de activos", "518,744,619"]
+lines = [["Activos circulantes", "171,132,910"], ["Activos no circulantes", "347,611,709"]]

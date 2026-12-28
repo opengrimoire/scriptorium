@@ -1,12 +1,13 @@
 //! The texts of the interface, in English and Spanish, side by side so that none can be missing.
 
+use crate::figures::{MISSING, amount};
 use gpui::{App, Global};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use scriptorium_protocol::{
-    Blocked, CellState, FailureKind, Localized, ReportState, RunState, ScriptState, StopReason,
-    Wait,
+    Blocked, CellState, FailureKind, Finding, Localized, Quarter, ReportState, Rule, RunState,
+    ScriptState, StopReason, Wait,
 };
 use serde::{Deserialize, Serialize};
 
@@ -133,6 +134,16 @@ impl Language {
             Self::Es => &noun.es,
         };
         format!("{} {}", group(count), words[usize::from(count != 1)])
+    }
+
+    /// What the checks of a report gave, such as `Does not agree: 2 of 68`.
+    pub fn checks(self, passed: u32, failed: u32) -> String {
+        let texts = self.texts();
+        if failed == 0 {
+            return format!("{} ({passed})", texts.checked);
+        }
+        let all = u64::from(passed) + u64::from(failed);
+        format!("{}: {failed} {} {}", texts.disagrees, texts.of, group(all))
     }
 
     /// How many are left, such as `3 left`.
@@ -289,6 +300,16 @@ texts! {
     read_help: "A program took its numbers out.", "Un programa extrajo sus números.";
     checked: "Checked", "Revisado";
     checked_help: "Its numbers passed all the checks.", "Sus números pasaron todas las revisiones.";
+    disagrees: "Does not agree", "No coincide";
+    disagrees_help: "Some of its numbers do not agree with others. The file is as the source has it.", "Algunos de sus números no coinciden con otros. El archivo está como lo tiene la fuente.";
+    agrees_with_itself: "Its numbers agree with each other and with the earlier reports here. No second source confirms them.", "Sus números coinciden entre sí y con los reportes anteriores que hay aquí. Ninguna segunda fuente los confirma.";
+    unread: "Its numbers could not be read", "No se pudieron leer sus números";
+    not_a_number: "Not a number", "No es un número";
+    also_stated: "Also stated as", "También aparece como";
+    other_side: "Liabilities and equity", "Pasivo y capital";
+    its_lines: "Its lines add up to", "Sus líneas suman";
+    start_and_change: "Start plus change", "Inicio más cambio";
+    earlier_report: "Earlier report", "Reporte anterior";
     published: "Published", "Publicado";
     published_help: "Everyone can download it.", "Todos lo pueden descargar.";
     absent: "No report", "Sin reporte";
@@ -440,10 +461,31 @@ impl Texts {
             CellState::Report(ReportState::Read) => (self.read, self.read_help),
             CellState::Report(ReportState::Checked) => (self.checked, self.checked_help),
             CellState::Report(ReportState::Published) => (self.published, self.published_help),
+            CellState::Failed => (self.disagrees, self.disagrees_help),
             CellState::Absent => (self.absent, self.absent_help),
             CellState::Expected => (self.expected, self.expected_help),
             CellState::Unlisted => (self.unlisted, self.unlisted_help),
         }
+    }
+
+    /// What a number does not agree with. `earlier` is the quarter of the earlier report.
+    pub fn finding(&self, finding: &Finding, earlier: Option<Quarter>) -> String {
+        let name = match finding.rule {
+            Rule::Number => return self.not_a_number.to_owned(),
+            Rule::Repeated => self.also_stated.to_owned(),
+            Rule::Balance => self.other_side.to_owned(),
+            Rule::Sum => self.its_lines.to_owned(),
+            Rule::Change => self.start_and_change.to_owned(),
+            Rule::Earlier => match earlier {
+                Some(quarter) => format!("{} {quarter}", self.earlier_report),
+                None => self.earlier_report.to_owned(),
+            },
+        };
+        let number = finding.expected.as_deref().map_or_else(
+            || MISSING.to_owned(),
+            |number| amount(number, Some(&finding.unit)),
+        );
+        format!("{name}: {number}")
     }
 
     /// Why a run cannot start.
@@ -517,9 +559,40 @@ pub fn texts(cx: &App) -> &'static Texts {
 #[cfg(test)]
 mod tests {
     use jiff::civil::date;
-    use scriptorium_protocol::Seconds;
+    use scriptorium_protocol::{Period, Seconds};
 
     use super::*;
+
+    #[test]
+    fn a_finding_says_what_the_number_does_not_agree_with() {
+        let mut finding = Finding {
+            rule: Rule::Sum,
+            tag: "Assets".to_owned(),
+            period: Period {
+                end: jiff::civil::date(2025, 3, 31),
+                start: None,
+            },
+            unit: "MXN".to_owned(),
+            stated: "-3000".to_owned(),
+            expected: Some("-2000.5".to_owned()),
+            earlier: None,
+        };
+        let texts = Language::En.texts();
+        assert_eq!(
+            texts.finding(&finding, None),
+            "Its lines add up to: −2,000.5 MXN"
+        );
+        finding.rule = Rule::Earlier;
+        let quarter = "2024-Q4".parse().unwrap();
+        assert_eq!(
+            texts.finding(&finding, Some(quarter)),
+            format!("Earlier report {quarter}: −2,000.5 MXN")
+        );
+        finding.rule = Rule::Number;
+        assert_eq!(texts.finding(&finding, None), "Not a number");
+        assert_eq!(Language::En.checks(66, 2), "Does not agree: 2 of 68");
+        assert_eq!(Language::Es.checks(68, 0), "Revisado (68)");
+    }
 
     #[test]
     fn a_locale_gives_the_language_of_its_first_part() {

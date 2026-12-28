@@ -152,7 +152,7 @@ fn a_run_lives_longer_than_its_connection() {
         },
         offset: 0,
     }) {
-        Reply::Original(chunk) => assert_eq!(chunk.name, "GAMA-2025-Q2.json"),
+        Reply::Original(chunk) => assert_eq!(chunk.name, "GAMA-2025-Q2.xbrl"),
         other => panic!("{other:?}"),
     }
 }

@@ -152,8 +152,11 @@ struct Read {
     title: String,
     scale_note: String,
     rows: Vec<[String; 2]>,
-    scale: usize,
+    /// Zeros that the document leaves out, if the file says it. Without it, the mark is the number itself.
+    scale: Option<usize>,
     unit: String,
+    /// Name of the unit in the file, if it is another one.
+    unit_mark: Option<String>,
     context: String,
     from: Date,
     to: Date,
@@ -166,6 +169,8 @@ struct Read {
 struct Check {
     label: String,
     source: String,
+    /// Name of the second number, if it is not the one of ours.
+    second: Option<String>,
     theirs: String,
     ours: String,
     total: [String; 2],
@@ -889,8 +894,6 @@ impl Read {
     const ROWS_TOP: f32 = 36.0;
     /// Right side of the numbers of the document.
     const NUMBERS: f32 = INSIDE.0 - SIDE;
-    /// Width of the number that the script takes.
-    const NUMBER: f32 = 52.0;
     const FIELDS_TOP: f32 = 116.0;
     const FIELD: f32 = 34.0;
     /// Where the row of data starts.
@@ -902,6 +905,13 @@ impl Read {
     const MOVE: (f32, f32) = (1000.0, 1700.0);
     /// Between two fields.
     const EACH: f32 = 800.0;
+
+    /// Width of the number that the script takes.
+    fn width(&self) -> f32 {
+        let number = self.rows.last().map_or("", |[_, number]| number.as_str());
+        let commas = number.matches(',').count();
+        8.0 * nth(number.len() - commas) + 4.0 * nth(commas)
+    }
 
     /// When a field starts to move.
     fn starts(field: usize) -> f32 {
@@ -930,7 +940,7 @@ impl Read {
         let last = self.rows.len().saturating_sub(1);
         let last_y = Self::ROWS_TOP + LINE * nth(last);
         let lit = appear(now, Self::LIGHT);
-        let number_x = Self::NUMBERS - Self::NUMBER;
+        let number_x = Self::NUMBERS - self.width();
         for (index, [label, number]) in self.rows.iter().enumerate() {
             let y = Self::ROWS_TOP + LINE * nth(index) + f32::from(u8::from(index == last));
             if index % 2 == 0 {
@@ -941,9 +951,9 @@ impl Read {
                 );
             }
             if index == last {
-                let line = paper.at(number_x - 8.0, last_y, Self::NUMBER + 13.0, 1.0);
+                let line = paper.at(number_x - 8.0, last_y, self.width() + 13.0, 1.0);
                 parts.push(line.bg(page.text).into_any_element());
-                parts.push(paper.light(number_x, last_y + 1.0, Self::NUMBER + 5.0, lit));
+                parts.push(paper.light(number_x, last_y + 1.0, self.width() + 5.0, lit));
             }
             let line = [
                 paper.text(SIDE, y, 200.0, label.clone()),
@@ -979,9 +989,9 @@ impl Read {
             let y = between(last_y + 1.0, Self::FIELDS_TOP + 7.0, travel);
             // It leaves with the colors of the document and arrives with ours.
             for (pen, shown) in [(paper, 1.0), (pen, travel)] {
-                parts.push(pen.light(x, y, Self::NUMBER + 5.0, shown));
+                parts.push(pen.light(x, y, self.width() + 5.0, shown));
                 parts.push(
-                    pen.text(x + 5.0, y, Self::NUMBER, number.clone())
+                    pen.text(x + 5.0, y, self.width(), number.clone())
                         .font_weight(FontWeight::SEMIBOLD)
                         .opacity(shown)
                         .into_any_element(),
@@ -997,12 +1007,17 @@ impl Read {
         let day = |day| pen.language.day(day);
         let fields: [(String, &str, String); Self::FIELDS] = [
             (
-                format!("scale=\"{}\"", self.scale),
+                self.scale
+                    .map(|scale| format!("scale=\"{scale}\""))
+                    .unwrap_or_default(),
                 pen.texts.number,
-                whole(number, self.scale),
+                whole(number, self.scale.unwrap_or_default()),
             ),
             (
-                format!("unitRef=\"{}\"", self.unit),
+                format!(
+                    "unitRef=\"{}\"",
+                    self.unit_mark.as_ref().unwrap_or(&self.unit)
+                ),
                 pen.texts.unit,
                 self.unit.to_uppercase(),
             ),
@@ -1025,7 +1040,7 @@ impl Read {
             let lit = appear(now, from);
             // The first mark comes after the number.
             let x = if index == 0 {
-                SIDE + Self::NUMBER + 10.0
+                SIDE + self.width() + 10.0
             } else {
                 SIDE
             };
@@ -1112,7 +1127,7 @@ impl Check {
         let same = appear(now, self.compared());
         let numbers = [
             (self.source.as_str(), &self.theirs),
-            (pen.texts.ours, &self.ours),
+            (self.second.as_deref().unwrap_or(pen.texts.ours), &self.ours),
         ];
         for ((name, number), x) in numbers.into_iter().zip(Self::BOXES) {
             parts.push(
@@ -1337,7 +1352,10 @@ mod tests {
         let Scene::Check(check) = &example.steps[&StepKind::Check] else {
             panic!("the step checks");
         };
-        let read_number = whole(&read.rows.last().unwrap()[1], read.scale);
+        let read_number = whole(
+            &read.rows.last().unwrap()[1],
+            read.scale.unwrap_or_default(),
+        );
         assert_eq!(read_number, group_digits(&check.ours));
         assert_eq!(check.ours, check.theirs);
         let sum: i64 = check.lines.iter().map(|[_, number]| value(number)).sum();
@@ -1346,6 +1364,22 @@ mod tests {
         assert!(example.files.iter().all(|file| file.checksum.len() == 64));
     }
 
+    #[test]
+    fn the_numbers_of_cnbv_agree() {
+        let example = &READ["cnbv"];
+        let Scene::Read(read) = &example.steps[&StepKind::Read] else {
+            panic!("the step reads");
+        };
+        let Scene::Check(check) = &example.steps[&StepKind::Check] else {
+            panic!("the step checks");
+        };
+        let numbers: Vec<_> = read.rows.iter().map(|[_, number]| value(number)).collect();
+        assert_eq!(numbers[0] - numbers[1], numbers[2]);
+        assert_eq!(check.ours, check.theirs);
+        let sum: i64 = check.lines.iter().map(|[_, number]| value(number)).sum();
+        assert_eq!(sum, value(&check.total[1]));
+        assert_eq!(whole(&check.total[1], 3), group_digits(&check.ours));
+    }
     #[test]
     fn the_page_of_the_report_has_the_size_of_each_file() {
         let example = &READ["sec"];

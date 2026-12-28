@@ -43,12 +43,13 @@ const YEARS_BAR: f32 = 12.0;
 const WHEEL_STEP: f32 = 40.0;
 
 /// All the states, in the order of the legend.
-pub const STATES: [CellState; 8] = [
+pub const STATES: [CellState; 9] = [
     CellState::Report(ReportState::Available),
     CellState::Report(ReportState::Saved),
     CellState::Report(ReportState::Read),
     CellState::Report(ReportState::Checked),
     CellState::Report(ReportState::Published),
+    CellState::Failed,
     CellState::Absent,
     CellState::Expected,
     CellState::Unlisted,
@@ -978,7 +979,7 @@ impl MapView {
             (texts.cell(state).0.into(), false),
         ];
         match state {
-            CellState::Report(_) => {
+            CellState::Report(_) | CellState::Failed => {
                 let reports: Vec<_> = company.reports_of(quarter).collect();
                 if let Some(report) = reports.first() {
                     let sent = format!("{} {}", texts.sent, language.day(report.sent));

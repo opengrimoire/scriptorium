@@ -2,13 +2,15 @@
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::fs;
 use std::rc::Rc;
 
 use jiff::ToSpan;
-use scriptorium_protocol::{Order, Practice, Run};
+use scriptorium_protocol::{Check, Order, Practice, Run};
 
 use super::*;
 use crate::files::count_parts;
+use crate::numbers::place;
 use crate::plan::{find_source, prepare};
 use crate::practice::{self, PracticeScript, SOURCE};
 use crate::recovery::recover;
@@ -430,4 +432,124 @@ fn a_run_that_works_is_not_interrupted() {
     assert_eq!(recover(&setup.folders, &mut records, later).unwrap(), 0);
     drop(lock);
     assert_eq!(recover(&setup.folders, &mut records, later).unwrap(), 1);
+}
+
+/// Returns the check of each report of a company that the log of the newest run has.
+fn checked(setup: &Setup, company: &str) -> Vec<(String, u32, u32)> {
+    let records = setup.records();
+    let run = records.runs().unwrap().remove(0).id;
+    records
+        .log(run, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|entry| match (entry.event, entry.target) {
+            (
+                Event::Checked {
+                    check: Check::Done { passed, failed },
+                },
+                Some(target),
+            ) if target.company == company => Some((target.quarter.to_string(), passed, failed)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_run_checks_each_report_and_goes_on_when_one_fails() {
+    let setup = Setup::new();
+    let order = setup.order(&["2024-Q4", "2025-Q1", "2025-Q2"], Practice::Good);
+    let run = setup.run(order, ALWAYS, nobody());
+    assert_eq!(run.state, RunState::Finished);
+    // The newest report comes first, so each one has nothing to be compared with yet. One has the invented mistake.
+    let found = |quarter: &str, passed, failed| (quarter.to_owned(), passed, failed);
+    assert_eq!(
+        checked(&setup, "ALFA"),
+        [
+            found("2025-Q2", 5, 0),
+            found("2025-Q1", 4, 1),
+            found("2024-Q4", 5, 0)
+        ]
+    );
+    // At the end, all are compared. The report after the mistake has the right number, so it does not agree either.
+    let results: Vec<_> = setup
+        .records()
+        .checks(SOURCE)
+        .unwrap()
+        .into_iter()
+        .filter(|checked| checked.report.starts_with("ALFA"))
+        .map(|checked| (checked.report, checked.check))
+        .collect();
+    let done = |report: &str, passed, failed| (report.to_owned(), Check::Done { passed, failed });
+    assert_eq!(
+        results,
+        [
+            done("ALFA-2024-Q4", 5, 0),
+            done("ALFA-2025-Q1", 8, 1),
+            done("ALFA-2025-Q2", 8, 1)
+        ]
+    );
+    // The tables show where the mistake is.
+    let mistake = setup.records().checks(SOURCE).unwrap();
+    let mistake = mistake
+        .iter()
+        .find(|of| of.report == "ALFA-2025-Q1")
+        .unwrap();
+    let originals = setup.records().originals(SOURCE).unwrap();
+    let original = originals.iter().find(|of| of.report == mistake.report);
+    let content = fs::read(full_path(&setup.folders, &original.unwrap().path)).unwrap();
+    let placed = place(
+        mistake.findings[0].clone(),
+        &practice::tables(&content).unwrap(),
+    );
+    assert_eq!(placed.cells.len(), 1);
+}
+
+#[test]
+fn an_earlier_report_that_arrives_later_changes_the_result() {
+    let setup = Setup::new();
+    setup.run(setup.order(&["2025-Q2"], Practice::Good), ALWAYS, nobody());
+    assert_eq!(checked(&setup, "ALFA"), [("2025-Q2".to_owned(), 5, 0)]);
+    setup.run(setup.order(&["2025-Q1"], Practice::Good), ALWAYS, nobody());
+    let mut records = setup.records();
+    let results = records.checks(SOURCE).unwrap();
+    let later = results
+        .iter()
+        .find(|checked| checked.report == "ALFA-2025-Q2")
+        .unwrap();
+    assert_eq!(
+        later.check,
+        Check::Done {
+            passed: 8,
+            failed: 1
+        }
+    );
+    assert_eq!(later.findings[0].tag, "Liabilities");
+    assert_eq!(later.findings[0].earlier.as_deref(), Some("ALFA-2025-Q1"));
+
+    // Nothing is old now, so nothing is read or written again. A missing file keeps its result.
+    let definition = find_source(true, SOURCE).unwrap();
+    fs::remove_dir_all(setup.folders.originals()).unwrap();
+    check::renew(&setup.folders, &mut records, &definition, None).unwrap();
+    assert_eq!(records.checks(SOURCE).unwrap(), results);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_does_not_stop_anything() {
+    let setup = Setup::new();
+    let order = setup.order(&["2024-Q3", "2024-Q4"], Practice::Good);
+    setup.run(order, ALWAYS, nobody());
+    let mut records = setup.records();
+    let original = records.originals(SOURCE).unwrap().remove(0);
+    fs::write(full_path(&setup.folders, &original.path), "{}").unwrap();
+    // Without results, as in the records of an older version, all of them are read.
+    records.forget_checks().unwrap();
+    let definition = find_source(true, SOURCE).unwrap();
+    check::renew(&setup.folders, &mut records, &definition, None).unwrap();
+    let results = records.checks(SOURCE).unwrap();
+    assert_eq!(results.len(), 4);
+    let unread = results
+        .iter()
+        .filter(|checked| matches!(checked.check, Check::Unread { .. }))
+        .map(|checked| checked.report.as_str());
+    assert_eq!(unread.collect::<Vec<_>>(), [original.report]);
 }

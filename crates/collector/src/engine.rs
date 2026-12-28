@@ -16,7 +16,7 @@ use crate::plan::{
     Group, Job, Prepared, file_path, full_path, is_full, left_to_wait, original_path, since_rest,
 };
 use crate::records::{File, Listing, Original, Pace, Records};
-use crate::{Error, Result};
+use crate::{Error, Result, check};
 
 /// Longest time between two looks at the commands of the person.
 const LOOK: Duration = Duration::from_secs(1);
@@ -356,7 +356,42 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
                         }));
                     }
                 }
+            } else if step.kind == StepKind::Check
+                && !step.elsewhere
+                && let Some(job) = job
+            {
+                self.check(job)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Compares the numbers of a report that was just saved. The report also becomes the earlier one of others.
+    fn check(&mut self, job: &Job) -> Step<()> {
+        let definition = &self.prepared.definition;
+        check::renew(
+            self.folders,
+            self.records,
+            definition,
+            Some(&job.target.company),
+        )?;
+        self.power()?;
+        let checks = self.records.checks(definition.id)?;
+        if let Some(checked) = checks
+            .into_iter()
+            .find(|checked| checked.report == job.report)
+        {
+            let event = Event::Checked {
+                check: checked.check,
+            };
+            self.records.note(
+                self.run,
+                self.world.now(),
+                Some(&job.target),
+                &RunState::Requesting,
+                Some(&event),
+            )?;
+            self.power()?;
         }
         Ok(())
     }
