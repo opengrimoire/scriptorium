@@ -134,6 +134,16 @@ impl Language {
         };
         format!("{} {}", group(count), words[usize::from(count != 1)])
     }
+
+    /// How many are left, such as `3 left`.
+    pub fn left(self, count: u64) -> String {
+        let number = group(count);
+        match self {
+            Self::En => format!("{number} left"),
+            Self::Es if count == 1 => format!("falta {number}"),
+            Self::Es => format!("faltan {number}"),
+        }
+    }
 }
 
 /// Two numbers with one unit, or only one if they are the same.
@@ -360,12 +370,13 @@ texts! {
     interrupted: "Interrupted", "Interrumpida";
     interrupted_help: "The computer or the program stopped in the middle. Everything saved before is safe.", "La computadora o el programa se detuvo a la mitad. Todo lo guardado antes está a salvo.";
     stop: "Stop", "Detener";
+    review_now: "Your review", "Tu revisión";
     accept: "It is good, next", "Está bien, sigue";
     of: "of", "de";
     continues: "Continues run", "Continúa la ejecución";
     started: "Started", "Inicio";
-    waited: "Waited", "Esperó";
-    rested: "Rested", "Descansó";
+    waited: "Wait", "Espera";
+    rested: "Rest", "Descanso";
     asked: "Asked", "Preguntó";
     answered: "Answered", "Respondió";
     accepted: "Accepted", "Aceptada";

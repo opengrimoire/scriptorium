@@ -275,7 +275,12 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
             };
             let since = since_rest(pipeline, self.pace()?, self.world.now());
             if pipeline.rests_before(since, next) {
-                self.rest(None)?;
+                // The rest ends the session, so its first step comes next.
+                let first = pipeline
+                    .steps
+                    .iter()
+                    .position(|step| step.each == Each::Session);
+                self.rest(first.and_then(|step| u16::try_from(step).ok()), None)?;
             }
             if !self.memory.is_open {
                 self.steps(Each::Session, group, None)?;
@@ -368,7 +373,7 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
             return Err(Error::form("the script")("a step asks for too much").into());
         }
         self.look(false)?;
-        let since = self.wait(step.wait_times, target)?;
+        let since = self.wait(number, step.wait_times, target)?;
         if is_full(self.folders, self.settings) {
             return Err(Halt::Stop(Problem {
                 reason: StopReason::Disk,
@@ -456,10 +461,10 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
     }
 
     /// Takes a long pause. The usual wait comes after it.
-    fn rest(&mut self, target: Option<&Target>) -> Step<()> {
+    fn rest(&mut self, step: Option<u16>, target: Option<&Target>) -> Step<()> {
         if let Some(rest) = self.prepared.definition.pipeline.rest {
             let millis = u64::from(self.world.random(rest.wait)?);
-            self.pause(millis, true, target)?;
+            self.pause(millis, true, step, target)?;
             self.memory.rested = Some(self.world.now());
             self.memory.is_open = false;
         }
@@ -467,10 +472,10 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
     }
 
     /// Waits until the next request can go out. Returns the requests since the last rest.
-    fn wait(&mut self, times: u32, target: Option<&Target>) -> Step<u32> {
+    fn wait(&mut self, step: u16, times: u32, target: Option<&Target>) -> Step<u32> {
         let pipeline = &self.prepared.definition.pipeline;
         if pipeline.rests_before(since_rest(pipeline, self.pace()?, self.world.now()), 1) {
-            self.rest(target)?;
+            self.rest(Some(step), target)?;
         }
         let pace = self.pace()?;
         let since = since_rest(pipeline, pace, self.world.now());
@@ -478,12 +483,18 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
         let wait = Seconds::millis(self.world.random(wait)?);
         let left = left_to_wait(pace, wait, times, self.world.now());
         if left > 0 {
-            self.pause(left, false, target)?;
+            self.pause(left, false, Some(step), target)?;
         }
         Ok(since)
     }
 
-    fn pause(&mut self, millis: u64, rest: bool, target: Option<&Target>) -> Step<()> {
+    fn pause(
+        &mut self,
+        millis: u64,
+        rest: bool,
+        step: Option<u16>,
+        target: Option<&Target>,
+    ) -> Step<()> {
         let now = self.world.now();
         let mut left = Duration::from_millis(millis);
         let until = now
@@ -499,7 +510,7 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
             now,
             target,
             &state,
-            Some(&Event::Waited { millis, rest }),
+            Some(&Event::Waited { millis, rest, step }),
         )?;
         self.power()?;
         // It counts the time that passed, not the clock, because the system can correct the clock.

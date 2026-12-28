@@ -282,6 +282,34 @@ fn a_rest_comes_before_a_group_and_the_session_starts_again() {
 }
 
 #[test]
+fn a_wait_says_the_step_that_comes_after_it() {
+    let setup = Setup::new();
+    let quarters = [
+        "2023-Q1", "2023-Q2", "2024-Q1", "2024-Q2", "2025-Q1", "2025-Q2",
+    ];
+    let run = setup.run(setup.order(&quarters, Practice::Good), ALWAYS, nobody());
+    let mut expected = None;
+    let mut waits = 0;
+    for entry in setup.records().log(run.id, 0).unwrap() {
+        match entry.event {
+            Event::Waited { step, .. } => {
+                assert!(step.is_some());
+                // The usual wait comes after a rest, and both are for the same step.
+                assert!(expected.is_none() || expected == step);
+                expected = step;
+                waits += 1;
+            }
+            Event::Request { step, .. } => {
+                assert!(expected.is_none() || expected == Some(step));
+                expected = None;
+            }
+            _ => {}
+        }
+    }
+    assert!(waits > 0);
+}
+
+#[test]
 fn a_long_review_starts_the_session_and_the_search_again() {
     for (seconds, expected) in [(30, "OSpfpf"), (90, "OSpfOSpf")] {
         let setup = Setup::new();

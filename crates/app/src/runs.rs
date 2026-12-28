@@ -16,7 +16,9 @@ use scriptorium_protocol::{
 };
 
 use crate::assets::Icon;
-use crate::language::{Language, REQUESTS, Texts, group, language, size, texts};
+use crate::language::{Language, REPORTS, REQUESTS, Texts, group, language, size, texts};
+use crate::live::{Count, Place};
+use crate::pipelines::{Live, diagram};
 use crate::scroll::{Area, Scrollbar};
 use crate::store::Store;
 use crate::theme::{Theme, theme, u};
@@ -29,7 +31,11 @@ const CLOCK: f32 = 72.0;
 /// Width of the report of an entry.
 const TARGET: f32 = 150.0;
 /// Time between two looks at the clock while a run waits.
-const TICK: Duration = Duration::from_secs(1);
+const TICK: Duration = Duration::from_millis(200);
+/// The same, for a person who wants less movement.
+const SLOW_TICK: Duration = Duration::from_secs(1);
+/// Most reports that have a mark of their own in the progress. More of them share one bar.
+const MARKS: u32 = 40;
 
 /// Where the view wants to go.
 pub enum RunsEvent {
@@ -159,8 +165,9 @@ impl RunsView {
     /// Looks at the clock again soon, because a countdown is visible.
     fn keep_time(&mut self, cx: &mut Context<Self>) {
         if self.tick.is_none() {
+            let tick = if cx.reduce_motion() { SLOW_TICK } else { TICK };
             self.tick = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(TICK).await;
+                cx.background_executor().timer(tick).await;
                 // The view can be closed already.
                 let _ = this.update(cx, |this, cx| {
                     this.tick = None;
@@ -212,14 +219,9 @@ fn stop_tone(reason: StopReason, colors: Theme) -> Hsla {
     }
 }
 
-/// When the run asks again.
-fn until(state: &RunState) -> Option<Timestamp> {
-    match state {
-        RunState::Waiting { until } | RunState::Resting { until } => Some(*until),
-        RunState::Requesting | RunState::Review | RunState::Stopped { .. } | RunState::Finished => {
-            None
-        }
-    }
+/// Tells whether the run waits before a request.
+fn is_waiting(state: &RunState) -> bool {
+    matches!(state, RunState::Waiting { .. } | RunState::Resting { .. })
 }
 
 fn seconds_between(from: Timestamp, to: Timestamp) -> f64 {
@@ -236,7 +238,7 @@ impl Render for RunsView {
                 .child(texts.no_runs)
                 .into_any_element()]);
         };
-        if until(&run.state).is_some() {
+        if is_waiting(&run.state) {
             self.keep_time(cx);
         }
         div()
@@ -369,8 +371,23 @@ impl RunsView {
         let detail_is_late = self.log.is_empty()
             && self.log_failure.is_none()
             && matches!(run.state, RunState::Stopped { reason } if reason != StopReason::Person);
-        let countdown = until(&run.state)
-            .map(|until| language.duration(seconds_between(Timestamp::now(), until)));
+        let count = Count::of(run, &self.log);
+        let left = self.time_left(run, &count, cx);
+        let live = self.source(run, cx).map(|source| {
+            let live = Live {
+                place: Place::of(&self.log, &source.pipeline),
+                tone: tone(&run.state, colors),
+                laps: count.laps(&run.plan.groups),
+            };
+            diagram(source, Some(live), cx)
+        });
+        // A search is for several reports, so its entries have no name.
+        let now = self
+            .log
+            .last()
+            .filter(|_| !run.state.is_over())
+            .and_then(|entry| entry.target.as_ref())
+            .map(|target| name_of(catalog.as_deref(), &source, target));
         let ended = run.ended.unwrap_or_else(Timestamp::now);
         let facts = [
             self.source_name(run, cx),
@@ -402,7 +419,6 @@ impl RunsView {
                                     .text_color(tone(&run.state, colors))
                                     .child(texts.run(&run.state)),
                             )
-                            .children(countdown.map(|time| div().title().numbers().child(time)))
                             .child(div().flex_1())
                             .children(review.map(|key| {
                                 Button::new("see", texts.report)
@@ -443,7 +459,7 @@ impl RunsView {
                                 )
                             }),
                     )
-                    .child(bar(run, texts, colors))
+                    .child(reports(run, &count, now, left, language, colors))
                     .child(
                         div()
                             .flex()
@@ -453,9 +469,6 @@ impl RunsView {
                             .numbers()
                             .text_color(colors.text_2)
                             .children(facts)
-                            .children(
-                                current.map(|target| name_of(catalog.as_deref(), &source, target)),
-                            )
                             .children(
                                 run.plan
                                     .order
@@ -479,7 +492,18 @@ impl RunsView {
                             .map(|kind| warning(texts.failure(kind), cx)),
                     ),
             )
+            .children(live.map(|live| div().flex_none().px(u(20.0)).pb(u(8.0)).child(live)))
             .child(self.log(run, cx))
+    }
+
+    /// The usual time for the reports that are left, in seconds. A run that is over has none.
+    fn time_left(&self, run: &Run, count: &Count, cx: &App) -> Option<f64> {
+        let source = self.source(run, cx).filter(|_| !run.state.is_over())?;
+        let groups = count.groups_left(&run.plan.groups);
+        let estimate = source
+            .pipeline
+            .estimate(&groups, run.plan.order.wait, source.since_rest);
+        (!groups.is_empty()).then_some(estimate.usual)
     }
 
     /// The log, with the newest entry first.
@@ -526,38 +550,84 @@ fn progress(run: &Run, texts: &Texts) -> String {
     )
 }
 
-/// How many reports the run saved.
-fn bar(run: &Run, texts: &Texts, colors: Theme) -> impl IntoElement + use<> {
-    let total = run.plan.work.reports.max(1);
+/// How many reports the run saved, the one of now, how many are left, and a mark for each one.
+fn reports(
+    run: &Run,
+    count: &Count,
+    name: Option<String>,
+    time_left: Option<f64>,
+    language: Language,
+    colors: Theme,
+) -> impl IntoElement + use<> {
+    let texts = language.texts();
+    let ended = count.ended();
+    let saved = format!(
+        "{} {} {}",
+        group(u64::from(count.saved)),
+        texts.of,
+        language.count(u64::from(count.all), &REPORTS)
+    );
+    let left = (count.left() > 0).then(|| language.left(u64::from(count.left())));
+    let time = time_left.map(|time| format!("≈ {}", language.duration(time)));
+    let skipped = (count.skipped > 0)
+        .then(|| format!("{}: {}", texts.skipped, group(u64::from(count.skipped))));
     // The numbers are small.
     #[allow(clippy::cast_precision_loss)]
-    let part = (run.saved as f32 / total as f32).min(1.0);
+    let part = ended as f32 / count.all.max(1) as f32;
+    let now = tone(&run.state, colors);
+    let mark = || div().h_full().rounded(u(3.0));
+    let marks = if count.all <= MARKS {
+        (0..count.all)
+            .map(|index| {
+                mark()
+                    .flex_1()
+                    .bg(if index == count.now() && !run.state.is_over() {
+                        now
+                    } else if index < ended {
+                        colors.ink
+                    } else {
+                        colors.rule
+                    })
+            })
+            .collect()
+    } else {
+        vec![
+            mark()
+                .flex_1()
+                .bg(colors.rule)
+                .child(mark().w(relative(part)).bg(colors.ink)),
+        ]
+    };
     div()
         .flex()
-        .items_center()
-        .gap(u(12.0))
-        .body()
+        .flex_col()
+        .gap(u(6.0))
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(u(16.0))
+                .numbers()
+                .child(div().flex_none().section().child(saved))
+                .children(name.map(|name| div().min_w_0().truncate().body().child(name)))
+                .children(skipped.map(|text| div().body().text_color(colors.text_2).child(text)))
+                .child(div().flex_1())
+                .children(left.map(|text| div().section().child(text)))
+                .children(time.map(|text| div().body().text_color(colors.text_2).child(text))),
+        )
         .child(
             div()
                 .id("progress")
                 .role(Role::ProgressIndicator)
                 .aria_label(texts.saved)
                 .aria_min_numeric_value(0.0)
-                .aria_max_numeric_value(f64::from(total))
-                .aria_numeric_value(f64::from(run.saved))
-                .flex_1()
+                .aria_max_numeric_value(f64::from(count.all))
+                .aria_numeric_value(f64::from(count.saved))
                 .h(u(6.0))
-                .rounded(u(3.0))
-                .bg(colors.rule)
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(part))
-                        .rounded(u(3.0))
-                        .bg(colors.ink),
-                ),
+                .flex()
+                .gap(u(3.0))
+                .children(marks),
         )
-        .child(div().flex_none().numbers().child(progress(run, texts)))
 }
 
 /// What an entry says, and its detail.
@@ -575,7 +645,7 @@ fn describe(
     };
     match &entry.event {
         Event::Started => (texts.started.to_owned(), None),
-        Event::Waited { millis, rest } => {
+        Event::Waited { millis, rest, .. } => {
             let verb = if *rest { texts.rested } else { texts.waited };
             (format!("{verb} {}", seconds(*millis)), None)
         }

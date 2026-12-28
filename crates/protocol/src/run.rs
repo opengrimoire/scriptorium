@@ -201,6 +201,9 @@ pub enum Event {
         millis: u64,
         /// Tells whether it is a long pause.
         rest: bool,
+        /// Position of the step that comes after it. The log of an older collector does not say it.
+        #[serde(default)]
+        step: Option<u16>,
     },
     /// A request is about to go out. It is written first, so a power cut cannot hide a request.
     Request {
