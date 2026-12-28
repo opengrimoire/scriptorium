@@ -4,16 +4,18 @@ use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, IntoElement, ParentElement, Render, Role,
     Styled, Subscription, Task, Window, div, prelude::*,
 };
+use jiff::Timestamp;
 use scriptorium_protocol::{
-    Ask, Failure, FailureKind, Order, Plan, Practice, Reply, RunId, ScriptState, Seconds, Source,
-    Target, Wait,
+    Ask, Blocked, Failure, FailureKind, Order, Plan, Practice, Reply, RunId, ScriptState, Seconds,
+    Source, Target, Wait,
 };
 
 use crate::assets::Icon;
 use crate::language::{group, language, texts};
+use crate::live::Pause;
 use crate::store::Store;
 use crate::theme::{theme, u};
-use crate::ui::{Button, Look, TextStyles, checkbox, fact, help, icon, warning};
+use crate::ui::{Button, Look, TextStyles, checkbox, fact, help, icon, keep_time, warning};
 
 /// Seconds that one press of a stepper changes, for a source with long waits.
 const LONG_STEP: u32 = 5;
@@ -54,6 +56,8 @@ pub struct PlanView {
     stage: Stage,
     /// Why the last start did not work.
     refused: Option<FailureKind>,
+    /// Draws the view again while a countdown is visible.
+    tick: Option<Task<()>>,
     /// The keys stay here when a control disappears.
     focus: FocusHandle,
     _changes: Subscription,
@@ -74,6 +78,7 @@ impl PlanView {
             order: None,
             stage: Stage::Empty,
             refused: None,
+            tick: None,
             focus: cx.focus_handle(),
             _changes: changes,
         }
@@ -332,14 +337,24 @@ impl Render for PlanView {
             return view.child(question(plan, *understood, &source, cx));
         }
         let plan = self.plan().cloned();
+        let now = Timestamp::now();
+        let blocked = plan.as_ref().and_then(|plan| plan.blocked_at(now));
+        // The pause after a refusal is in the button, so it has no line of its own.
+        let pause = match blocked {
+            Some(Blocked::Refused { until }) => Pause::until(&source.pipeline, until, now),
+            _ => None,
+        };
+        if pause.is_some() {
+            keep_time(self, |this| &mut this.tick, cx);
+        }
         let problem = match &self.stage {
             Stage::Failed(failure) => Some(texts.failure(failure.kind)),
-            _ => plan
-                .as_ref()
-                .and_then(|plan| plan.blocked)
+            _ => blocked
+                .filter(|_| pause.is_none())
                 .map(|blocked| texts.blocked(blocked)),
         };
-        let can_start = matches!(self.stage, Stage::Ready(_)) && problem.is_none();
+        let can_start =
+            matches!(self.stage, Stage::Ready(_)) && problem.is_none() && pause.is_none();
         let problem = problem.or_else(|| self.refused.map(|kind| texts.failure(kind)));
         view.child(facts(plan.as_ref(), &source, cx))
             .child(waits(&order, &source, cx))
@@ -383,6 +398,7 @@ impl Render for PlanView {
                     .with_icon(Icon::Start)
                     .look(Look::Main)
                     .disabled(!can_start)
+                    .status(pause.map(|pause| pause.status(texts.paused)))
                     .on_press(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
             )
             // It comes with the plan, so it is below the controls and does not move them.

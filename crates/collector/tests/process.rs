@@ -229,3 +229,32 @@ fn a_power_cut_ends_the_run_and_a_person_continues_it() {
     let run = app.wait_for_end();
     assert_eq!((run.state, run.saved), (RunState::Finished, 1));
 }
+
+#[test]
+fn a_refusal_stops_the_run_and_pauses_the_source() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let mut app = App::start(folder.path());
+    let plan = app.plan(order(Practice::Refusal));
+    let start = Ask::Start {
+        plan: Box::new(plan),
+    };
+    assert_eq!(app.ask(start), Reply::Started(1));
+    let run = app.wait_for_end();
+    let reason = StopReason::Refused;
+    assert_eq!(run.state, RunState::Stopped { reason });
+    let mut next = order(Practice::Good);
+    next.continues = Some(run.id);
+    let plan = app.plan(next);
+    assert!(
+        matches!(plan.blocked, Some(Blocked::Refused { until }) if until > jiff::Timestamp::now()),
+        "{:?}",
+        plan.blocked
+    );
+    match app.ask(Ask::Start {
+        plan: Box::new(plan),
+    }) {
+        Reply::Failed(failure) => assert_eq!(failure.kind, FailureKind::Blocked),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(app.newest().id, run.id, "no run started");
+}

@@ -148,7 +148,7 @@ pub fn prepare(
         reports: count(wanted.len()),
     };
     let sizes = groups.iter().map(|group| count(group.jobs.len())).collect();
-    let blocked = blocked(folders, settings, records, &definition, work)?;
+    let blocked = blocked(folders, settings, records, &definition, work, now)?;
     let plan = Plan {
         fingerprint: fingerprint(&order, work, &reports, already_here)?,
         since_rest: since_rest(&definition.pipeline, records.pace(definition.id)?, now),
@@ -185,11 +185,15 @@ fn blocked(
     records: &Records,
     definition: &Definition,
     work: Work,
+    now: Timestamp,
 ) -> Result<Option<Blocked>> {
     let busy = records
         .runs()?
         .iter()
         .any(|run| run.plan.order.source == definition.id && !run.state.is_over());
+    let paused = definition
+        .pipeline
+        .paused_until(&records.refusals(definition.id)?, now);
     Ok(match definition.script {
         ScriptState::Elsewhere => Some(Blocked::Elsewhere),
         ScriptState::Planned | ScriptState::Broken | ScriptState::Retired => {
@@ -197,8 +201,9 @@ fn blocked(
         }
         ScriptState::Working if busy => Some(Blocked::Busy),
         ScriptState::Working if work.reports == 0 => Some(Blocked::NothingToGet),
-        ScriptState::Working if is_full(folders, settings) => Some(Blocked::DiskFull),
-        ScriptState::Working => None,
+        ScriptState::Working => paused
+            .map(|until| Blocked::Refused { until })
+            .or_else(|| is_full(folders, settings).then_some(Blocked::DiskFull)),
     })
 }
 
@@ -498,6 +503,30 @@ mod tests {
             )
         };
         assert_eq!([0, 1079, 1080, -9].map(since), [40, 40, 0, 40]);
+    }
+
+    #[test]
+    fn a_refusal_blocks_the_next_run_for_a_time() {
+        let (_folder, folders, mut records) = setup();
+        let refusal: Timestamp = "2026-12-28T17:56:00Z".parse().unwrap();
+        let blocked = |records: &Records, minutes: i64| {
+            prepare(
+                &folders,
+                &Settings::default(),
+                records,
+                order(&[("AMX", "2025-Q1")]),
+                refusal.checked_add(minutes.minutes()).unwrap(),
+            )
+            .unwrap()
+            .plan
+            .blocked
+        };
+        assert_eq!(blocked(&records, 0), None);
+        records.add_refusal("cnbv", refusal, "403").unwrap();
+        let until = refusal.checked_add(30.minutes()).unwrap();
+        let paused = Some(Blocked::Refused { until });
+        assert_eq!([0, 29].map(|at| blocked(&records, at)), [paused, paused]);
+        assert_eq!(blocked(&records, 30), None);
     }
 
     #[test]

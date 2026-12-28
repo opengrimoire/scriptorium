@@ -1,7 +1,9 @@
 //! Where a run is in its pipeline, from its log.
 
 use jiff::{SignedDuration, Timestamp};
-use scriptorium_protocol::{Each, Entry, Event, Pipeline, Run, RunState, StepKind};
+use scriptorium_protocol::{Each, Entry, Event, Pipeline, Run, RunState, Source, StepKind};
+
+use crate::ui::Status;
 
 /// Shortest wait with a countdown. A shorter one ends before a person can read it.
 const READABLE: SignedDuration = SignedDuration::from_secs(1);
@@ -157,6 +159,44 @@ fn clock(left: SignedDuration) -> String {
     // It shows zero only at the end.
     let left = (left.as_millis().max(0) + 999) / 1000;
     format!("{}:{:02}", left / 60, left % 60)
+}
+
+/// The pause of a source after it refused us, as a button shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pause {
+    /// The time that is left, such as `19:42`.
+    pub left: String,
+    /// The part that is over, from 0 to 1.
+    pub passed: f32,
+}
+
+impl Pause {
+    /// The pause of now, if there is one.
+    pub fn of(source: &Source, now: Timestamp) -> Option<Self> {
+        let until = source.pipeline.paused_until(&source.refusals, now)?;
+        Self::until(&source.pipeline, until, now)
+    }
+
+    /// The pause that ends at `until`, if it is not over.
+    pub fn until(pipeline: &Pipeline, until: Timestamp, now: Timestamp) -> Option<Self> {
+        let left = until.duration_since(now);
+        let all = pipeline.after_refusal.as_f64();
+        (left > SignedDuration::ZERO && all > 0.0).then(|| Self {
+            left: clock(left),
+            // The numbers are small, and the result is a part of a drawing.
+            #[allow(clippy::cast_possible_truncation)]
+            passed: (1.0 - left.as_secs_f64() / all).clamp(0.0, 1.0) as f32,
+        })
+    }
+
+    /// What the button shows. `why` is its tooltip.
+    pub fn status(self, why: &'static str) -> Status {
+        Status::Paused {
+            left: self.left.into(),
+            passed: self.passed,
+            why,
+        }
+    }
 }
 
 /// A position in some repeated work, such as the second of four.
@@ -433,5 +473,19 @@ mod tests {
         assert_eq!(count(1, 1).left(), 3);
         assert_eq!(count(3, 0).groups_left(&[2, 3]), [2]);
         assert_eq!(count(1, 0).laps(&[]), None);
+    }
+
+    #[test]
+    fn a_pause_counts_down_from_the_newest_refusal() {
+        let at = |seconds: i64| Timestamp::UNIX_EPOCH + SignedDuration::from_secs(seconds);
+        let mut source = samples::catalog().sources[0].clone();
+        assert_eq!(Pause::of(&source, at(0)), None);
+        // The pause of the samples is 20 seconds.
+        source.refusals = vec![at(100), at(40)];
+        let pause =
+            |seconds| Pause::of(&source, at(seconds)).map(|pause| (pause.left, pause.passed));
+        assert_eq!(pause(100), Some(("0:20".to_owned(), 0.0)));
+        assert_eq!(pause(115), Some(("0:05".to_owned(), 0.75)));
+        assert_eq!(pause(120), None);
     }
 }

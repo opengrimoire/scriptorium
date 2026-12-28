@@ -77,6 +77,7 @@ pub fn catalog() -> Catalog {
                 elsewhere: false,
             }],
             shortest_wait: Seconds::whole(1),
+            after_refusal: Seconds::whole(20),
             wait: WAIT,
             rest: None,
             session: None,

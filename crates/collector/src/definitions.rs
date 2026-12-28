@@ -13,6 +13,8 @@ use crate::{Error, Result};
 /// These values are in the code on purpose. A file can make a run slower, never faster.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Limit {
+    /// Shortest time between a refusal and the start of a run.
+    after_refusal: Seconds,
     /// Shortest wait between two requests.
     shortest_wait: Seconds,
     /// Rests that the source needs.
@@ -27,8 +29,10 @@ struct LimitRest {
     shortest: Seconds,
 }
 
-/// CNBV does not publish a limit. It refused us after 651 requests at about 3 seconds each.
+/// CNBV does not publish a limit. It refused us after 651 requests at about 3 seconds each. After a refusal, it
+/// answered again 27 minutes later one time, and some hours later another time.
 const CNBV: Limit = Limit {
+    after_refusal: Seconds::whole(30 * 60),
     shortest_wait: Seconds::whole(30),
     rest: Some(LimitRest {
         every: 100,
@@ -36,14 +40,17 @@ const CNBV: Limit = Limit {
     }),
 };
 
-/// The SEC publishes its limit, 10 requests per second. This is 8, to stay clearly below it.
+/// The SEC publishes its limit, 10 requests per second. This is 8, to stay clearly below it. It also says that it
+/// answers again when the requests stay below the limit for 10 minutes. The pause is twice that.
 const SEC: Limit = Limit {
+    after_refusal: Seconds::whole(20 * 60),
     shortest_wait: Seconds::millis(125),
     rest: None,
 };
 
-/// The invented source uses no network. Its short waits only show how a run works.
+/// The invented source uses no network. Its short waits and its short pause only show how a run works.
 const PRACTICE: Limit = Limit {
+    after_refusal: Seconds::whole(20),
     shortest_wait: Seconds::whole(1),
     rest: None,
 };
@@ -271,6 +278,7 @@ fn within(limit: Limit, mut pipeline: Pipeline) -> std::result::Result<Pipeline,
         return Err("a request needs a wait, and another step has none");
     }
     pipeline.shortest_wait = limit.shortest_wait;
+    pipeline.after_refusal = limit.after_refusal;
     Ok(pipeline)
 }
 

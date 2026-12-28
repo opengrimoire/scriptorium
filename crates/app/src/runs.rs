@@ -2,7 +2,6 @@
 
 use std::cmp::Reverse;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::{
     App, Context, Entity, EventEmitter, Hsla, IntoElement, ParentElement, Render, Role,
@@ -18,12 +17,14 @@ use scriptorium_protocol::{
 
 use crate::assets::Icon;
 use crate::language::{Language, REPORTS, REQUESTS, Texts, group, language, size, texts};
-use crate::live::{Count, Place};
+use crate::live::{Count, Pause, Place};
 use crate::pipelines::{Live, diagram};
 use crate::scroll::{Area, Scrollbar};
 use crate::store::Store;
 use crate::theme::{Theme, theme, u};
-use crate::ui::{Button, Look, ROW, TOOLTIP_DELAY, TextStyles, in_the_middle, sentence, warning};
+use crate::ui::{
+    Button, Look, ROW, TOOLTIP_DELAY, TextStyles, in_the_middle, keep_time, sentence, warning,
+};
 
 /// Width of the list of runs.
 const LIST: f32 = 248.0;
@@ -31,10 +32,6 @@ const LIST: f32 = 248.0;
 const CLOCK: f32 = 72.0;
 /// Width of the report of an entry.
 const TARGET: f32 = 150.0;
-/// Time between two looks at the clock while a run waits.
-const TICK: Duration = Duration::from_millis(200);
-/// The same, for a person who wants less movement.
-const SLOW_TICK: Duration = Duration::from_secs(1);
 /// Most reports that have a mark of their own in the progress. More of them share one bar.
 const MARKS: u32 = 40;
 
@@ -162,21 +159,6 @@ impl RunsView {
         }));
         cx.notify();
     }
-
-    /// Looks at the clock again soon, because a countdown is visible.
-    fn keep_time(&mut self, cx: &mut Context<Self>) {
-        if self.tick.is_none() {
-            let tick = if cx.reduce_motion() { SLOW_TICK } else { TICK };
-            self.tick = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(tick).await;
-                // The view can be closed already.
-                let _ = this.update(cx, |this, cx| {
-                    this.tick = None;
-                    cx.notify();
-                });
-            }));
-        }
-    }
 }
 
 /// The report of a target that a run saved last. Without it, the first one of the quarter.
@@ -247,14 +229,19 @@ impl Render for RunsView {
                 .child(texts.no_runs)
                 .into_any_element()]);
         };
-        if is_waiting(&run.state) {
-            self.keep_time(cx);
+        // A stopped run can continue, but not while the source has its pause after a refusal.
+        let pause = matches!(run.state, RunState::Stopped { .. })
+            .then(|| self.source(&run, cx))
+            .flatten()
+            .and_then(|source| Pause::of(source, Timestamp::now()));
+        if is_waiting(&run.state) || pause.is_some() {
+            keep_time(self, |this| &mut this.tick, cx);
         }
         div()
             .size_full()
             .flex()
             .child(self.list(run.id, cx))
-            .child(self.detail(&run, cx))
+            .child(self.detail(&run, pause, cx))
     }
 }
 
@@ -356,7 +343,12 @@ impl RunsView {
         )
     }
 
-    fn detail(&self, run: &Run, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn detail(
+        &self,
+        run: &Run,
+        pause: Option<Pause>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let colors = theme(cx);
         let texts = texts(cx);
         let language = language(cx);
@@ -462,6 +454,7 @@ impl RunsView {
                                 bar.child(
                                     Button::new("continue", texts.continue_rest)
                                         .with_icon(Icon::Start)
+                                        .status(pause.map(|pause| pause.status(texts.paused)))
                                         .on_press(cx.listener(move |_, _, _, cx| {
                                             cx.emit(RunsEvent::Continue(id, order.clone()));
                                         })),

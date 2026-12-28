@@ -41,6 +41,7 @@ Scriptorium does that work once, in the open:
 - At CNBV (Mexico), the shortest random wait between requests is 30 seconds.
 - When a run stops for any reason, the program sends a notification and does not continue. Everything that it already downloaded stays. The notification arrives only on the computer with the app, while the app is open. If the app was closed or disconnected, it tells the person when it connects again.
 - Before a run, the person chooses whether it stops for a review after each report or continues to the end of the plan. A run without reviews also continues when the computer with the app disconnects. A refusal, an error or an unexpected answer still stops it.
+- After a refusal, no run of that source can start for a time that the code sets: 30 minutes at CNBV. The app shows this time in the button. Nothing continues alone when it ends: a person starts the next run.
 - After a power cut, no run continues alone. The app shows what was saved and what is missing, and a person starts a new run for the rest. Each file is on the disk before the next request goes out.
 - The program is a desktop app, never a mobile one. It shows the data and manages the pipelines. It can also have a few screens that explain the pipelines, and nothing else.
 - Everything is in Rust, with two parts. The collector has the scripts, the limits, the files and their records, and works without a display. The app only shows its state and sends it commands. The interface uses GPUI.

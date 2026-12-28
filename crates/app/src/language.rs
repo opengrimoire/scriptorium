@@ -381,6 +381,7 @@ texts! {
     busy: "Another run uses this source.", "Otra ejecución usa esta fuente.";
     nothing_to_get: "Everything is already here.", "Todo está aquí.";
     disk_full: "There is not enough free disk space.", "No hay suficiente espacio libre en el disco.";
+    paused: "The source refused. A new try is possible after this time.", "La fuente rechazó. Un nuevo intento es posible después de este tiempo.";
     plan_changed: "The data changed. Look at the plan again.", "Los datos cambiaron. Mira el plan de nuevo.";
     // Runs.
     no_runs: "No runs yet", "Aún no hay ejecuciones";
@@ -502,6 +503,7 @@ impl Texts {
             Blocked::Busy => self.busy,
             Blocked::NothingToGet => self.nothing_to_get,
             Blocked::DiskFull => self.disk_full,
+            Blocked::Refused { .. } => self.paused,
         }
     }
 

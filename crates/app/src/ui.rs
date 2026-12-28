@@ -5,8 +5,8 @@ use std::time::Duration;
 use gpui::{
     Anchor, AnyElement, AnyView, App, ClickEvent, Context, Deferred, Div, ElementId, FocusHandle,
     FontFeatures, FontWeight, IntoElement, ParentElement, Render, RenderOnce, Role, SharedString,
-    Stateful, StyleRefinement, Toggled, Transformation, Window, anchored, deferred, div,
-    percentage, point, prelude::*, px, svg,
+    Stateful, StyleRefinement, Task, Toggled, Transformation, Window, anchored, deferred, div,
+    percentage, point, prelude::*, px, relative, svg,
 };
 
 use crate::assets::Icon;
@@ -49,6 +49,32 @@ const LARGE_PART: f32 = 0.9;
 /// Digits with the same width, so that the numbers of a column line up.
 pub fn same_width_digits() -> FontFeatures {
     FontFeatures(std::sync::Arc::new(vec![("tnum".to_owned(), 1)]))
+}
+
+/// Time between two looks at the clock while a countdown is visible.
+const TICK: Duration = Duration::from_millis(200);
+/// The same, for a person who wants less movement.
+const SLOW_TICK: Duration = Duration::from_secs(1);
+
+/// Draws a view again soon, because it shows a countdown. `place` is where the view keeps this task, so that only
+/// one of them waits.
+pub fn keep_time<V: 'static>(
+    view: &mut V,
+    place: fn(&mut V) -> &mut Option<Task<()>>,
+    cx: &mut Context<V>,
+) {
+    if place(view).is_some() {
+        return;
+    }
+    let tick = if cx.reduce_motion() { SLOW_TICK } else { TICK };
+    *place(view) = Some(cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(tick).await;
+        // The view can be closed already.
+        let _ = this.update(cx, |this, cx| {
+            *place(this) = None;
+            cx.notify();
+        });
+    }));
 }
 
 /// Styles for text.
@@ -164,6 +190,13 @@ pub enum Status {
     Done(&'static str),
     /// It did not work. The detail is the tooltip.
     Failed(&'static str, SharedString),
+    /// Nobody can press it for some time. `left` is this time, `passed` is the part of it that is over, from 0 to
+    /// 1, and `why` is the tooltip.
+    Paused {
+        left: SharedString,
+        passed: f32,
+        why: &'static str,
+    },
 }
 
 /// What a control does when it is pressed.
@@ -276,16 +309,31 @@ impl RenderOnce for Button {
         let label = self.label.clone();
         let has_tooltip = !matches!(self.look, Look::Small | Look::Beside);
         let busy = matches!(self.status, Some(Status::Busy(_)));
-        let (status, detail) = match self.status {
-            None => (None, None),
-            Some(Status::Busy(text)) => (Some((self.icon, text, colors.text_2)), None),
-            Some(Status::Done(text)) => (Some((Some(Icon::Check), text, colors.positive)), None),
-            Some(Status::Failed(text, detail)) => (
-                Some((Some(Icon::Warning), text, colors.negative)),
-                Some(detail),
-            ),
+        let passed = match self.status {
+            Some(Status::Paused { passed, .. }) => Some(passed.clamp(0.0, 1.0)),
+            _ => None,
         };
-        let spoken = status.map_or_else(|| self.label.clone(), |(_, text, _)| text.into());
+        let off = self.disabled || passed.is_some();
+        let (status, detail): (Option<(_, SharedString, _)>, Option<SharedString>) =
+            match self.status {
+                None => (None, None),
+                Some(Status::Busy(text)) => (Some((self.icon, text.into(), colors.text_2)), None),
+                Some(Status::Done(text)) => (
+                    Some((Some(Icon::Check), text.into(), colors.positive)),
+                    None,
+                ),
+                Some(Status::Failed(text, detail)) => (
+                    Some((Some(Icon::Warning), text.into(), colors.negative)),
+                    Some(detail),
+                ),
+                Some(Status::Paused { left, why, .. }) => (
+                    Some((Some(Icon::Clock), left, colors.text_2)),
+                    Some(why.into()),
+                ),
+            };
+        let spoken = status
+            .as_ref()
+            .map_or_else(|| self.label.clone(), |(_, text, _)| text.clone());
         div()
             .id(self.id)
             .role(Role::Button)
@@ -341,15 +389,22 @@ impl RenderOnce for Button {
                 }
             })
             .when(selected, |button| button.bg(hover))
-            .when(self.disabled, |button| {
+            .when(self.disabled && passed.is_none(), |button| {
                 button.opacity(0.4).cursor_not_allowed()
             })
-            .when(!self.disabled, |button| {
+            // A pause keeps its time easy to read, so the button loses its color and not its text.
+            .when(passed.is_some(), |button| {
+                button
+                    .bg(gpui::transparent_black())
+                    .border_color(colors.rule)
+                    .cursor_not_allowed()
+            })
+            .when(!off, |button| {
                 button
                     .tab_index(0)
                     .focus_visible(move |style| style.border_color(colors.select))
             })
-            .when(!self.disabled && !busy, |button| {
+            .when(!off && !busy, |button| {
                 button
                     .hover(move |style| style.bg(hover))
                     .when_some(self.press, |button, press| {
@@ -358,6 +413,19 @@ impl RenderOnce for Button {
                             press(event, window, cx);
                         })
                     })
+            })
+            // The part of a pause that is over fills the button from the left.
+            .when_some(passed, |button, passed| {
+                button.relative().child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(relative(passed))
+                        .rounded(u(5.0))
+                        .bg(colors.hover),
+                )
             })
             .map(|button| {
                 let content = |picture: Option<Icon>, text: Option<SharedString>| {
@@ -375,9 +443,10 @@ impl RenderOnce for Button {
                     // The usual text still gives the width.
                     Some((picture, text, color)) => {
                         button.relative().child(usual.invisible()).child(
-                            content(picture, Some(text.into()))
+                            content(picture, Some(text))
                                 .absolute()
                                 .inset_0()
+                                .numbers()
                                 .text_color(color),
                         )
                     }

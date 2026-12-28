@@ -88,6 +88,14 @@ impl Plan {
         };
         pipeline.estimate(groups, self.order.wait, self.since_rest)
     }
+
+    /// Returns why the work cannot start at `now`. A pause after a refusal ends by itself, so an old plan does not
+    /// keep it. The collector checks again when the run starts.
+    #[must_use]
+    pub fn blocked_at(&self, now: Timestamp) -> Option<Blocked> {
+        self.blocked
+            .filter(|blocked| !matches!(blocked, Blocked::Refused { until } if *until <= now))
+    }
 }
 
 /// Why a run cannot start.
@@ -102,6 +110,11 @@ pub enum Blocked {
     Busy,
     /// All the reports are here.
     NothingToGet,
+    /// The source refused us a short time ago. A person can start a run after this moment.
+    Refused {
+        /// When the pause ends.
+        until: Timestamp,
+    },
     /// The disk does not have enough free space.
     DiskFull,
 }
