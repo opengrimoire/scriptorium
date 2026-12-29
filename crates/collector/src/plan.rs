@@ -1,11 +1,11 @@
 //! Turns an order into the exact work of a run. It never talks to a source.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use jiff::Timestamp;
 use scriptorium_protocol::{
-    Blocked, GroupBy, Order, Pipeline, Plan, ScriptState, Seconds, Target, Work,
+    Blocked, GroupBy, Order, Pipeline, Plan, PlanSize, ScriptState, Seconds, Target, Work,
 };
 
 use crate::catalog::disk;
@@ -105,10 +105,10 @@ pub fn prepare(
     order
         .targets
         .retain(|target| listings.contains_key(target) || !empty.contains(target));
-    let mut here: HashSet<String> = records
+    let mut here: HashMap<String, Option<u64>> = records
         .originals(definition.id)?
         .into_iter()
-        .map(|original| original.report)
+        .map(|original| (original.report, Some(original.bytes)))
         .collect();
     if let (true, Some(folder)) = (definition.companies.is_empty(), &settings.finance_grimoire) {
         let companies = Grimoire::new(folder.clone()).companies()?;
@@ -116,7 +116,7 @@ pub fn prepare(
             companies
                 .into_iter()
                 .flat_map(|company| company.reports)
-                .map(|report| report.id),
+                .map(|report| (report.id, report.size)),
         );
     }
     let versions = if order.later_versions { usize::MAX } else { 1 };
@@ -130,7 +130,7 @@ pub fn prepare(
             ))
         })?;
         for listing in listings.iter().take(versions) {
-            if here.contains(&listing.report) {
+            if here.contains_key(&listing.report) {
                 already_here += 1;
             } else {
                 wanted.push((target, listing));
@@ -147,6 +147,8 @@ pub fn prepare(
         groups: count(groups.len()),
         reports: count(wanted.len()),
     };
+    let room = disk(folders.data()).map(|disk| disk.free.saturating_sub(settings.keep_free()));
+    let known: Vec<_> = here.into_values().flatten().collect();
     let sizes = groups.iter().map(|group| count(group.jobs.len())).collect();
     let blocked = blocked(folders, settings, records, &definition, work, now)?;
     let plan = Plan {
@@ -157,6 +159,7 @@ pub fn prepare(
         groups: sizes,
         reports,
         already_here,
+        size: size(&known, work.reports, room),
         blocked,
     };
     Ok(Prepared {
@@ -177,6 +180,45 @@ fn by_target(records: &Records, source: &str) -> Result<HashMap<Target, Vec<List
         all.entry(target).or_default().push(listing);
     }
     Ok(all)
+}
+
+/// Fewer reports than this say too little about the size of the others.
+const FEWEST_KNOWN: usize = 5;
+
+/// Half of the range of the size, in standard deviations. The real size is inside about 19 of 20 times.
+const DEVIATIONS: f64 = 2.0;
+
+/// Estimates the size of `reports` from the sizes of the reports that are here.
+///
+/// The range has two causes: the new reports differ from each other, and the average of a few known reports is not
+/// the real one. The second cause is the larger one in a long run.
+// The sizes are far below the limit of exact numbers, and the result is an estimate.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn size(known: &[u64], reports: u32, room: Option<u64>) -> Option<PlanSize> {
+    if known.len() < FEWEST_KNOWN {
+        return None;
+    }
+    let smallest = known.iter().min()?;
+    let amount = known.len() as f64;
+    let average = known.iter().map(|bytes| *bytes as f64).sum::<f64>() / amount;
+    let squares: f64 = known
+        .iter()
+        .map(|bytes| (*bytes as f64 - average).powi(2))
+        .sum();
+    let deviation = (squares / (amount - 1.0)).sqrt();
+    let new = f64::from(reports);
+    let half = DEVIATIONS * deviation * (new + new * new / amount).sqrt();
+    let usual = average * new;
+    Some(PlanSize {
+        least: ((usual - half) as u64).max(smallest * u64::from(reports)),
+        usual: usual as u64,
+        most: (usual + half) as u64,
+        room,
+    })
 }
 
 fn blocked(
@@ -350,6 +392,7 @@ mod tests {
     use scriptorium_protocol::Wait;
 
     use super::*;
+    use crate::records::Original;
 
     fn target(company: &str, quarter: &str) -> Target {
         Target {
@@ -446,6 +489,76 @@ mod tests {
         assert_eq!(again.plan.fingerprint, plan.fingerprint);
         let unknown = order(&[("WALMEX", "2019-Q1")]);
         assert!(prepare(&folders, &settings, &records, unknown, now).is_err());
+    }
+
+    #[test]
+    fn the_size_comes_from_the_reports_that_are_here() {
+        const MEGABYTE: u64 = 1_000_000;
+        let even = [MEGABYTE; 5];
+        assert_eq!(size(&even[1..], 10, None), None, "too few to know");
+        let exact = size(&even, 10, None).unwrap();
+        assert_eq!(
+            [exact.least, exact.usual, exact.most],
+            [10 * MEGABYTE; 3],
+            "equal reports have no range"
+        );
+        assert!(!exact.may_not_fit(), "the free space is not known");
+
+        // The average is 2 MB, and the deviation is the square root of 2.5 MB.
+        let mixed = [0, MEGABYTE, 2 * MEGABYTE, 3 * MEGABYTE, 4 * MEGABYTE];
+        let range = |reports, room| size(&mixed, reports, Some(room)).unwrap();
+        let long = range(400, 1200 * MEGABYTE);
+        assert_eq!(long.usual, 800 * MEGABYTE);
+        assert_eq!(long.most / MEGABYTE, 1369);
+        assert_eq!(long.least / MEGABYTE, 230);
+        assert!(long.may_not_fit(), "the high end is over the space");
+        assert!(!range(400, 1400 * MEGABYTE).may_not_fit());
+        assert_eq!(range(1, 0).least, 0, "a size is never below zero");
+        assert_eq!(range(0, 0).most, 0);
+        assert!(!range(0, 0).may_not_fit());
+    }
+
+    #[test]
+    fn a_plan_says_the_space_that_a_run_can_use() {
+        let (_folder, folders, mut records) = setup();
+        let now = Timestamp::now();
+        let plan = |records: &Records, keep_free_megabytes| {
+            let settings = Settings {
+                keep_free_megabytes,
+                ..Settings::default()
+            };
+            prepare(
+                &folders,
+                &settings,
+                records,
+                order(&[("AMX", "2025-Q1")]),
+                now,
+            )
+            .unwrap()
+            .plan
+        };
+        let first = plan(&records, 0);
+        assert_eq!(first.size, None, "no report is here");
+        let run = records.start_run(&first, now).unwrap();
+        for number in 0..FEWEST_KNOWN {
+            let original = Original {
+                report: format!("known-{number}"),
+                target: target("WALMEX", "2024-Q4"),
+                path: format!("cnbv/{number}.zip"),
+                bytes: 3000,
+                checksum: String::new(),
+                address: String::new(),
+                saved: now,
+                script: String::new(),
+            };
+            records.add_original(run, "cnbv", &original).unwrap();
+        }
+        let size = plan(&records, 0).size.unwrap();
+        assert_eq!(size.usual, 3000);
+        assert!(!size.may_not_fit());
+        let full = plan(&records, u64::MAX).size.unwrap();
+        assert_eq!(full.room, Some(0), "the settings keep all the space");
+        assert!(full.may_not_fit());
     }
 
     #[test]

@@ -11,7 +11,7 @@ use scriptorium_protocol::{
 };
 
 use crate::assets::Icon;
-use crate::language::{group, language, texts};
+use crate::language::{group, language, size, texts};
 use crate::live::Pause;
 use crate::store::Store;
 use crate::theme::{theme, u};
@@ -356,6 +356,10 @@ impl Render for PlanView {
         let can_start =
             matches!(self.stage, Stage::Ready(_)) && problem.is_none() && pause.is_none();
         let problem = problem.or_else(|| self.refused.map(|kind| texts.failure(kind)));
+        let tight = plan
+            .as_ref()
+            .is_some_and(may_not_fit)
+            .then_some(texts.may_not_fit);
         view.child(facts(plan.as_ref(), &source, cx))
             .child(waits(&order, &source, cx))
             .child(
@@ -402,7 +406,7 @@ impl Render for PlanView {
                     .on_press(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
             )
             // It comes with the plan, so it is below the controls and does not move them.
-            .children(problem.map(|problem| warning(problem, cx)))
+            .children(problem.or(tight).map(|problem| warning(problem, cx)))
     }
 }
 
@@ -428,6 +432,9 @@ fn question(
         .gap(u(16.0))
         .child(div().section().child(language.of(&source.name)))
         .child(facts(Some(plan), source, cx))
+        .when(may_not_fit(plan), |content| {
+            content.child(warning(texts.may_not_fit, cx))
+        })
         .child(
             div()
                 .flex()
@@ -481,7 +488,13 @@ fn question(
         )
 }
 
-/// What the plan gets, and how long it takes. The rows are the same with and without a plan, so that nothing jumps.
+/// Tells whether the plan may need more space than the disk has.
+fn may_not_fit(plan: &Plan) -> bool {
+    plan.size.is_some_and(|size| size.may_not_fit())
+}
+
+/// What the plan gets, how long it takes and its size. The rows are the same with and without a plan, so that nothing
+/// jumps.
 fn facts(plan: Option<&Plan>, source: &Source, cx: &App) -> impl IntoElement + use<> {
     let texts = texts(cx);
     let language = language(cx);
@@ -502,6 +515,26 @@ fn facts(plan: Option<&Plan>, source: &Source, cx: &App) -> impl IntoElement + u
             .child(format!("≈ {}", language.duration(time.usual)))
             .child(help("time-help", range, cx))
     });
+    let space = plan.map(|plan| {
+        let row = div().flex().items_center().gap(u(4.0));
+        let Some(space) = plan.size else {
+            return row
+                .child("–")
+                .child(help("size-help", texts.size_unknown, cx));
+        };
+        let room = space
+            .room
+            .map(|room| format!(" {} {}.", texts.size_room, size(room)));
+        let range = format!(
+            "{} – {}. {}{}",
+            size(space.least),
+            size(space.most),
+            texts.size_help,
+            room.unwrap_or_default()
+        );
+        row.child(format!("≈ {}", size(space.usual)))
+            .child(help("size-help", range, cx))
+    });
     div()
         .flex()
         .flex_col()
@@ -521,6 +554,7 @@ fn facts(plan: Option<&Plan>, source: &Source, cx: &App) -> impl IntoElement + u
             cx,
         ))
         .child(fact(texts.time, div().children(time), cx))
+        .child(fact(texts.size, div().children(space), cx))
 }
 
 /// The two ends of the wait.
@@ -627,7 +661,7 @@ fn results(now: Practice, cx: &mut Context<PlanView>) -> impl IntoElement + use<
 #[cfg(test)]
 mod tests {
     use gpui::{TestAppContext, WindowAppearance};
-    use scriptorium_protocol::RunState;
+    use scriptorium_protocol::{PlanSize, RunState};
 
     use super::*;
     use crate::language::Language;
@@ -642,10 +676,11 @@ mod tests {
             cx.set_global(Language::En);
         });
         let cx = cx.add_empty_window();
-        let mut height = |already_here: Option<u32>| {
+        let mut height = |already_here: Option<u32>, size: Option<PlanSize>| {
             let catalog = samples::catalog();
             let plan = already_here.map(|already_here| Plan {
                 already_here,
+                size,
                 ..samples::run(1, RunState::Finished).plan
             });
             measure(cx, move |cx| {
@@ -653,9 +688,16 @@ mod tests {
             })
             .height
         };
-        let waiting = height(None);
-        assert_eq!(height(Some(0)), waiting);
-        assert_eq!(height(Some(1)), waiting);
+        let size = PlanSize {
+            least: 160_000_000,
+            usual: 320_000_000,
+            most: 480_000_000,
+            room: Some(400_000_000),
+        };
+        assert!(size.may_not_fit(), "the warning is not in the rows");
+        let waiting = height(None, None);
+        assert_eq!(height(Some(0), None), waiting);
+        assert_eq!(height(Some(1), Some(size)), waiting);
     }
 
     const fn wait(from: u32, to: u32) -> Wait {

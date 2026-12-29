@@ -163,6 +163,7 @@ pub fn run(id: RunId, state: RunState) -> Run {
             reports: Vec::new(),
             since_rest: 0,
             already_here: 0,
+            size: None,
             fingerprint: String::new(),
             blocked: None,
         },

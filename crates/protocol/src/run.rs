@@ -69,6 +69,9 @@ pub struct Plan {
     pub since_rest: u32,
     /// Reports that are here already, which the run does not ask for again.
     pub already_here: u32,
+    /// Space that the reports need. It is missing if too few reports are here to know it.
+    #[serde(default)]
+    pub size: Option<PlanSize>,
     /// Fingerprint of the plan. The collector starts only the plan that it made.
     pub fingerprint: String,
     /// Why the run cannot start, if it cannot.
@@ -95,6 +98,28 @@ impl Plan {
     pub fn blocked_at(&self, now: Timestamp) -> Option<Blocked> {
         self.blocked
             .filter(|blocked| !matches!(blocked, Blocked::Refused { until } if *until <= now))
+    }
+}
+
+/// About how much space the reports of a plan need. It comes from the sizes of the reports that are here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanSize {
+    /// The low end of the range, in bytes.
+    pub least: u64,
+    /// The most likely size, in bytes.
+    pub usual: u64,
+    /// The high end of the range, in bytes.
+    pub most: u64,
+    /// Bytes that a run can use before it stops, if the system tells the free space.
+    pub room: Option<u64>,
+}
+
+impl PlanSize {
+    /// Tells whether the disk may not have enough space. It uses the high end, because a warning costs less than a
+    /// run that stops.
+    #[must_use]
+    pub fn may_not_fit(&self) -> bool {
+        self.room.is_some_and(|room| self.most > room)
     }
 }
 

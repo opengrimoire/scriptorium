@@ -357,6 +357,10 @@ texts! {
     requests: "Requests", "Solicitudes";
     time: "Time", "Tiempo";
     time_help: "The waits only. The answers of the server add a little.", "Solo las esperas. Las respuestas del servidor agregan un poco.";
+    size: "Size", "Tamaño";
+    size_help: "It comes from the reports that are already here.", "Viene de los reportes que ya están aquí.";
+    size_room: "A run can use", "Una ejecución puede usar";
+    size_unknown: "Too few reports are here to know it.", "Hay muy pocos reportes aquí para saberlo.";
     wait: "Wait", "Espera";
     wait_help: "A random time in this range before each request. The minimum protects the server and cannot be lower.", "Un tiempo al azar en este rango antes de cada solicitud. El mínimo protege al servidor y no puede ser menor.";
     shorter: "Shorter", "Menos";
@@ -381,6 +385,7 @@ texts! {
     busy: "Another run uses this source.", "Otra ejecución usa esta fuente.";
     nothing_to_get: "Everything is already here.", "Todo está aquí.";
     disk_full: "There is not enough free disk space.", "No hay suficiente espacio libre en el disco.";
+    may_not_fit: "The disk may not have enough space.", "Puede que no haya suficiente espacio en el disco.";
     paused: "The source refused. A new try is possible after this time.", "La fuente rechazó. Un nuevo intento es posible después de este tiempo.";
     plan_changed: "The data changed. Look at the plan again.", "Los datos cambiaron. Mira el plan de nuevo.";
     // Runs.
