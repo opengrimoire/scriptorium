@@ -383,15 +383,18 @@ fn a_document_that_is_not_a_report_is_not_asked_again() {
 }
 
 #[test]
-fn an_unknown_document_stops_the_run_and_is_not_the_report_of_its_quarter() {
-    for fault in [Fault::UnknownDocument, Fault::OtherQuarter] {
+fn a_document_that_is_not_the_wanted_report_is_not_the_report_of_its_quarter() {
+    let stopped = RunState::Stopped {
+        reason: StopReason::Unexpected,
+    };
+    // An unknown document stops the run. A report of another quarter does not.
+    let cases = [
+        (Fault::UnknownDocument, stopped),
+        (Fault::OtherQuarter, RunState::Finished),
+    ];
+    for (fault, state) in cases {
         let done = run(fault);
-        assert_eq!(
-            done.run.state,
-            RunState::Stopped {
-                reason: StopReason::Unexpected
-            }
-        );
+        assert_eq!(done.run.state, state, "{fault:?}");
         assert_eq!(done.saved.len(), 2, "the file stays");
         let folders = Folders::new(done.folder.path(), done.folder.path(), false);
         let mut records = Records::open(&folders.records()).unwrap();
@@ -498,14 +501,7 @@ fn a_problem_stops_before_another_request() {
         (Fault::Refusal, StopReason::Refused, 7, 1, "403"),
         (Fault::NotAZip, StopReason::Unexpected, 8, 1, "not a ZIP"),
         (Fault::Cut, StopReason::Connection, 8, 1, "not complete"),
-        // These files are saved, because they are what the site has.
-        (
-            Fault::OtherQuarter,
-            StopReason::Unexpected,
-            8,
-            2,
-            "of 2026-Q3 and not of 2026-Q1",
-        ),
+        // This file is saved, because it is what the site has.
         (Fault::TwoFiles, StopReason::Unexpected, 8, 2, "2 files"),
     ];
     thread::scope(|scope| {
@@ -633,5 +629,31 @@ fn real_answers_have_what_the_script_needs() {
         report.company,
         report.facts.len(),
         quarter(&report).unwrap()
+    );
+}
+
+#[test]
+fn a_report_of_another_quarter_is_left_out_and_the_run_goes_on() {
+    let done = run(Fault::OtherQuarter);
+    assert_eq!(done.run.state, RunState::Finished, "{:?}", done.detail);
+    assert_eq!(done.heard.len(), 8);
+    // The file stays, because it is what the site has.
+    assert_eq!(done.saved.len(), 2);
+    let records =
+        Records::open(&Folders::new(done.folder.path(), done.folder.path(), false).records())
+            .unwrap();
+    let left_out: Vec<_> = records
+        .log(done.run.id, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|entry| match entry.event {
+            scriptorium_protocol::Event::Skipped { kind } => Some(kind),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(left_out.len(), 1);
+    assert!(
+        left_out[0].contains("of 2026-Q3 and not of 2026-Q1"),
+        "{left_out:?}"
     );
 }

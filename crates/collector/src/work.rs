@@ -77,7 +77,13 @@ fn start(folders: &Folders, plan: Plan) -> Result<std::result::Result<Started, F
             detail: String::new(),
         }));
     }
-    let id = records.start_run(&prepared.plan, Timestamp::now())?;
+    let id = match prepared.plan.order.continues {
+        Some(id) => {
+            records.continue_run(id, &prepared.plan, Timestamp::now())?;
+            id
+        }
+        None => records.start_run(&prepared.plan, Timestamp::now())?,
+    };
     Ok(Ok(Started {
         id,
         prepared,

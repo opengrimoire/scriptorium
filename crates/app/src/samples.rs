@@ -161,6 +161,7 @@ pub fn run(id: RunId, state: RunState) -> Run {
             },
             groups: vec![3],
             reports: Vec::new(),
+            earlier: 0,
             since_rest: 0,
             already_here: 0,
             size: None,

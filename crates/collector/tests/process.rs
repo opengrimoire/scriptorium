@@ -221,13 +221,17 @@ fn a_power_cut_ends_the_run_and_a_person_continues_it() {
     let mut next = order(Practice::Good);
     next.continues = Some(run.id);
     let plan = app.plan(next);
-    assert_eq!((plan.already_here, plan.work.reports), (1, 1));
+    assert_eq!((plan.already_here, plan.earlier, plan.all()), (1, 1, 2));
     let start = Ask::Start {
         plan: Box::new(plan),
     };
-    assert_eq!(app.ask(start), Reply::Started(2));
+    assert_eq!(
+        app.ask(start),
+        Reply::Started(run.id),
+        "the same run goes on"
+    );
     let run = app.wait_for_end();
-    assert_eq!((run.state, run.saved), (RunState::Finished, 1));
+    assert_eq!((run.id, run.state, run.saved), (1, RunState::Finished, 2));
 }
 
 #[test]

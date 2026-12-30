@@ -153,6 +153,11 @@ pub fn prepare(
     let blocked = blocked(folders, settings, records, &definition, work, now)?;
     let plan = Plan {
         fingerprint: fingerprint(&order, work, &reports, already_here)?,
+        earlier: order
+            .continues
+            .map(|run| records.ended_reports(run))
+            .transpose()?
+            .unwrap_or_default(),
         since_rest: since_rest(&definition.pipeline, records.pace(definition.id)?, now),
         order,
         work,

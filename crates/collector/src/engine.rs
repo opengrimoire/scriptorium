@@ -108,7 +108,8 @@ pub struct Reaction {
 pub enum Inside {
     /// The report that the run wanted.
     Report,
-    /// A known document that is not a report. The run goes on.
+    /// A known document that is not the wanted report: another kind of document, or a report of another quarter.
+    /// The run goes on, and the person sees it in the log.
     Other(String),
     /// Something else that could be read. A person must see it, so the run stops. If the run continues later, it does
     /// not count as the report of the quarter.
@@ -486,11 +487,15 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
         let Some(status) = reaction.status else {
             return problem;
         };
-        let folder = self
-            .folders
-            .unexpected()
-            .join(self.prepared.definition.id)
-            .join(self.run.to_string());
+        // A run that continued can stop again. Each stop has its own folder, so nothing is written twice.
+        let source = self.folders.unexpected().join(self.prepared.definition.id);
+        let folder = (1_u32..)
+            .map(|stop| match stop {
+                1 => source.join(self.run.to_string()),
+                _ => source.join(format!("{}-{stop}", self.run)),
+            })
+            .find(|folder| !folder.exists())
+            .unwrap_or_else(|| source.join(self.run.to_string()));
         let head = format!("{address}\n{status}\n{}", reaction.headers);
         let evidence = self.script.evidence();
         let kept = write_new(&folder.join("answer"), &reaction.content, || Ok(()))

@@ -350,10 +350,7 @@ impl Script for CnbvScript {
         let wanted = job.target.quarter;
         Ok(match quarter(&report) {
             Ok(found) if found == wanted => Inside::Report,
-            Ok(found) => Inside::Unknown(format!(
-                "the report {} is of {found} and not of {wanted}. The file stays",
-                job.report
-            )),
+            Ok(found) => Inside::Other(format!("a report of {found} and not of {wanted}")),
             Err(detail) => Inside::Unknown(format!(
                 "{detail}, and its taxonomy is {}. The file stays",
                 report.schema

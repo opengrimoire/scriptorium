@@ -46,6 +46,7 @@ pub struct Place {
 impl Place {
     /// Finds the place after the last entry of a log.
     pub fn of(log: &[Entry], pipeline: &Pipeline) -> Self {
+        let log = since_continued(log);
         let place = |moment, step| Self {
             moment,
             step,
@@ -55,7 +56,7 @@ impl Place {
             return place(Moment::Start, None);
         };
         match &last.event {
-            Event::Started => place(Moment::Start, None),
+            Event::Started | Event::Continued => place(Moment::Start, None),
             Event::Waited { millis, step, .. } => {
                 let asked = last_request(before);
                 // The log of an older collector does not say the step.
@@ -211,6 +212,8 @@ pub struct Lap {
 /// The reports of a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Count {
+    /// The ones that the run ended before a person continued it. The groups of the plan do not have them.
+    pub earlier: u32,
     /// All of them.
     pub all: u32,
     /// The saved ones.
@@ -228,7 +231,8 @@ impl Count {
             .filter(|entry| matches!(entry.event, Event::Skipped { .. }))
             .count();
         Self {
-            all: run.plan.work.reports,
+            earlier: run.plan.earlier,
+            all: run.plan.all(),
             saved: run.saved,
             skipped: u32::try_from(skipped).unwrap_or(u32::MAX),
             in_review: run.state == RunState::Review,
@@ -251,7 +255,7 @@ impl Count {
 
     /// The report of its group, and the group, where the run is now. A plan of an older collector has no groups.
     pub fn laps(&self, groups: &[u32]) -> Option<(Lap, Lap)> {
-        let mut ended = self.now();
+        let mut ended = self.now().saturating_sub(self.earlier);
         let mut number = 0;
         let mut reports = None;
         for size in groups.iter().copied().filter(|size| *size > 0) {
@@ -275,7 +279,7 @@ impl Count {
 
     /// The reports that are left in each group. The first one is the group of now.
     pub fn groups_left(&self, groups: &[u32]) -> Vec<u32> {
-        let mut ended = self.ended();
+        let mut ended = self.ended().saturating_sub(self.earlier);
         groups
             .iter()
             .filter_map(|size| {
@@ -285,6 +289,44 @@ impl Count {
             })
             .collect()
     }
+}
+
+/// Returns the entries since a person continued the run the last time, or all of them.
+fn since_continued(log: &[Entry]) -> &[Entry] {
+    let from = log
+        .iter()
+        .rposition(|entry| entry.event == Event::Continued)
+        .unwrap_or(0);
+    &log[from..]
+}
+
+/// Returns the seconds from a moment to a later one.
+#[allow(clippy::cast_precision_loss)]
+pub fn seconds_between(from: Timestamp, to: Timestamp) -> f64 {
+    (to.as_second() - from.as_second()).max(0) as f64
+}
+
+/// Returns the seconds that a run worked. The time between a stop and its continuation does not count. Without the
+/// log, it is the time from the start to the end.
+pub fn worked(run: &Run, log: &[Entry], now: Timestamp) -> f64 {
+    let end = run.ended.unwrap_or(now);
+    if log.is_empty() {
+        return seconds_between(run.started, end);
+    }
+    let mut seconds = 0.0;
+    let mut begun = None;
+    for entry in log {
+        match entry.event {
+            Event::Started | Event::Continued => begun = Some(entry.at),
+            Event::Stopped { .. } | Event::Finished => {
+                if let Some(from) = begun.take() {
+                    seconds += seconds_between(from, entry.at);
+                }
+            }
+            _ => {}
+        }
+    }
+    seconds + begun.map_or(0.0, |from| seconds_between(from, end))
 }
 
 /// How far a run is with one report, as its mark in the progress shows it. The parts go from 0 to 1.
@@ -323,7 +365,12 @@ impl Advance {
         };
         let begun = log
             .iter()
-            .rposition(|entry| matches!(entry.event, Event::Saved { .. } | Event::Skipped { .. }))
+            .rposition(|entry| {
+                matches!(
+                    entry.event,
+                    Event::Saved { .. } | Event::Skipped { .. } | Event::Continued
+                )
+            })
             .map_or(0, |ended| ended + 1);
         let first = log[begun..].iter().find_map(|entry| match entry.event {
             Event::Request { step, .. } => Some(usize::from(step)),
@@ -539,6 +586,7 @@ mod tests {
     #[test]
     fn the_count_knows_the_report_and_the_group_of_now() {
         let count = |saved, skipped| Count {
+            earlier: 0,
             all: 5,
             saved,
             skipped,
@@ -560,6 +608,42 @@ mod tests {
         assert_eq!(count(1, 1).left(), 3);
         assert_eq!(count(3, 0).groups_left(&[2, 3]), [2]);
         assert_eq!(count(1, 0).laps(&[]), None);
+    }
+
+    #[test]
+    fn a_continued_run_counts_what_it_ended_before() {
+        // Four reports ended before the person continued. The plan has the groups of the six that were left.
+        let count = Count {
+            earlier: 4,
+            all: 10,
+            saved: 5,
+            skipped: 0,
+            in_review: false,
+        };
+        let (report, group) = count.laps(&[2, 4]).unwrap();
+        assert_eq!((report.number, report.of), (2, 2));
+        assert_eq!((group.number, group.of), (1, 2));
+        assert_eq!((count.left(), count.groups_left(&[2, 4])), (5, vec![1, 4]));
+    }
+
+    #[test]
+    fn the_time_of_a_run_has_no_time_between_a_stop_and_its_continuation() {
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let mut entries = log(&[
+            Event::Started,
+            Event::Stopped {
+                reason: scriptorium_protocol::StopReason::Interrupted,
+                detail: None,
+            },
+            Event::Continued,
+        ]);
+        for (entry, second) in entries.iter_mut().zip([0, 100, 5000]) {
+            entry.at = at(second);
+        }
+        let run = samples::run(1, RunState::Requesting);
+        assert!((worked(&run, &entries, at(5050)) - 150.0).abs() < f64::EPSILON);
+        // The place in the pipeline starts again where the person continued.
+        assert_eq!(since_continued(&entries).len(), 1);
     }
 
     #[test]

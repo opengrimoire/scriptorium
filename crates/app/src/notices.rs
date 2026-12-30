@@ -62,7 +62,7 @@ pub fn notices(seen: Option<&Seen>, before: &[Run], now: &[Run]) -> (Vec<Notice>
                 run: run.id,
                 kind,
                 saved: run.saved,
-                of: run.plan.work.reports,
+                of: run.plan.all(),
             })
         })
         .collect();

@@ -555,6 +555,24 @@ impl Records {
             .ok_or_else(|| Error::NotFound(format!("the run {id}")))
     }
 
+    /// Returns how many reports a run saved or left out.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the run does not exist.
+    pub fn ended_reports(&self, id: RunId) -> Result<u32> {
+        self.connection
+            .query_row(
+                "SELECT saved + (SELECT count(*) FROM entries
+                                 WHERE run = ?1 AND json_extract(event, '$.event') = 'skipped')
+                 FROM runs WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("the run {id}")))
+    }
+
     /// Returns the log of a run, after an entry.
     ///
     /// # Errors
@@ -617,6 +635,31 @@ impl Records {
             let run = transaction.last_insert_rowid();
             add_entry(transaction, run, now, None, &Event::Started)?;
             Ok(run)
+        })
+    }
+
+    /// Starts a stopped run again, with the plan of the work that was left. The run keeps its number, its log and
+    /// its counts.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the run is not a stopped run of the source of the plan, or if the records cannot be written.
+    pub fn continue_run(&mut self, id: RunId, plan: &Plan, now: Timestamp) -> Result<()> {
+        let old = self.run(id)?;
+        if old.plan.order.source != plan.order.source
+            || !matches!(old.state, RunState::Stopped { .. })
+        {
+            return Err(Error::NotFound(format!(
+                "a stopped run {id} of {}",
+                plan.order.source
+            )));
+        }
+        self.change(|transaction| {
+            transaction.execute(
+                "UPDATE runs SET plan = ?2, state = ?3, ended = NULL WHERE id = ?1",
+                params![id, json(plan)?, json(&RunState::Requesting)?],
+            )?;
+            add_entry(transaction, id, now, None, &Event::Continued)
         })
     }
 

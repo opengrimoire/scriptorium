@@ -22,7 +22,7 @@ pub struct Order {
     /// Tells whether the run also gets the later versions of each quarter. An order of an older version does not say it.
     #[serde(default)]
     pub later_versions: bool,
-    /// The stopped run that this one continues.
+    /// The stopped run that goes on with this order. It keeps its number and its log.
     pub continues: Option<RunId>,
     /// What a practice run meets. A real run has none.
     pub practice: Option<Practice>,
@@ -65,6 +65,10 @@ pub struct Plan {
     /// Reports that the run gets, by their identifiers at the source. A plan of an older version does not say it.
     #[serde(default)]
     pub reports: Vec<String>,
+    /// Reports that the run saved or left out before a person continued it. A plan of an older version does not
+    /// say it.
+    #[serde(default)]
+    pub earlier: u32,
     /// Requests since the last rest, before this run.
     pub since_rest: u32,
     /// Reports that are here already, which the run does not ask for again.
@@ -79,6 +83,12 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Returns all the reports of the run: the ones of before it continued, and the ones of this plan.
+    #[must_use]
+    pub fn all(&self) -> u32 {
+        self.earlier.saturating_add(self.work.reports)
+    }
+
     /// Estimates the plan.
     #[must_use]
     pub fn estimate(&self, pipeline: &Pipeline) -> Estimate {
@@ -162,7 +172,7 @@ pub enum RunState {
     },
     /// A person must look at the last report.
     Review,
-    /// It ended before its plan was complete. It never starts again: a new run continues it.
+    /// It stopped before its plan was complete. A person can continue it.
     Stopped {
         /// Why it ended.
         reason: StopReason,
@@ -239,6 +249,8 @@ pub struct Entry {
 pub enum Event {
     /// The run started.
     Started,
+    /// A person continued the run after a stop. The plan of the run is the work that was left.
+    Continued,
     /// A wait started.
     Waited {
         /// Length in milliseconds.
@@ -274,9 +286,9 @@ pub enum Event {
         /// SHA-256 of the file.
         checksum: String,
     },
-    /// The source has another document in this place, so there is nothing to save.
+    /// The file is not the report that the run wanted, so it does not count as the report of the quarter.
     Skipped {
-        /// What the source calls the document.
+        /// What the file is.
         kind: String,
     },
     /// The numbers of the report were read and compared. The run goes on, also if some do not agree.

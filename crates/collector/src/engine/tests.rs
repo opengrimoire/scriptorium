@@ -580,3 +580,43 @@ fn a_file_that_cannot_be_read_does_not_stop_anything() {
         .map(|checked| checked.report.as_str());
     assert_eq!(unread.collect::<Vec<_>>(), [original.report]);
 }
+
+#[test]
+fn only_a_stopped_run_continues_and_it_keeps_its_number_and_its_log() {
+    let setup = Setup::new();
+    let mut records = setup.records();
+    let order = setup.order(&["2025-Q1"], Practice::Good);
+    let now = setup.clock.get();
+    let plan = prepare(&setup.folders, &setup.settings, &records, order, now)
+        .unwrap()
+        .plan;
+    let run = records.start_run(&plan, now).unwrap();
+    assert!(
+        records.continue_run(run, &plan, now).is_err(),
+        "the run still works"
+    );
+    let reason = StopReason::Interrupted;
+    let stopped = Event::Stopped {
+        reason,
+        detail: None,
+    };
+    let state = RunState::Stopped { reason };
+    records
+        .note(run, now, None, &state, Some(&stopped))
+        .unwrap();
+    assert_eq!(records.ended_reports(run).unwrap(), 0);
+    records.continue_run(run, &plan, now).unwrap();
+    let continued = records.run(run).unwrap();
+    assert_eq!(
+        (continued.state, continued.ended),
+        (RunState::Requesting, None)
+    );
+    let log: Vec<_> = records
+        .log(run, 0)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.event)
+        .collect();
+    assert_eq!(log, [Event::Started, stopped, Event::Continued]);
+    assert_eq!(records.runs().unwrap().len(), 1);
+}

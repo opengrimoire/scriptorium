@@ -17,7 +17,7 @@ use scriptorium_protocol::{
 
 use crate::assets::Icon;
 use crate::language::{Language, REPORTS, REQUESTS, Texts, group, language, size, texts};
-use crate::live::{Advance, Count, Pause, Place, of_a_run};
+use crate::live::{Advance, Count, Pause, Place, of_a_run, worked};
 use crate::pipelines::{Live, diagram};
 use crate::scroll::{Area, Scrollbar};
 use crate::store::Store;
@@ -33,7 +33,7 @@ const CLOCK: f32 = 72.0;
 /// Width of the report of an entry.
 const TARGET: f32 = 150.0;
 /// Most reports that have a mark of their own in the progress. More of them share one bar.
-const MARKS: u32 = 40;
+const MARKS: u32 = 10;
 /// Shortest mark of the step that stopped a run.
 const STOP_MARK: f32 = 4.0;
 
@@ -217,10 +217,6 @@ fn is_waiting(state: &RunState) -> bool {
     matches!(state, RunState::Waiting { .. } | RunState::Resting { .. })
 }
 
-fn seconds_between(from: Timestamp, to: Timestamp) -> f64 {
-    (to.as_second() - from.as_second()).max(0) as f64
-}
-
 impl Render for RunsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme(cx);
@@ -395,10 +391,9 @@ impl RunsView {
             .filter(|_| !run.state.is_over())
             .and_then(|entry| entry.target.as_ref())
             .map(|target| name_of(catalog.as_deref(), &source, target));
-        let ended = run.ended.unwrap_or_else(Timestamp::now);
         let facts = [
             self.source_name(run, cx),
-            language.duration(seconds_between(run.started, ended)),
+            language.duration(worked(run, &self.log, Timestamp::now())),
             language.count(u64::from(run.requests), &REQUESTS),
             size(run.bytes),
         ];
@@ -476,13 +471,7 @@ impl RunsView {
                             .note()
                             .numbers()
                             .text_color(colors.text_2)
-                            .children(facts)
-                            .children(
-                                run.plan
-                                    .order
-                                    .continues
-                                    .map(|old| format!("{} {old}", texts.continues)),
-                            ),
+                            .children(facts),
                     )
                     .when(interrupted, |top| {
                         top.child(warning(texts.interrupted_help, cx))
@@ -554,7 +543,7 @@ fn progress(run: &Run, texts: &Texts) -> String {
         "{} {} {}",
         group(u64::from(run.saved)),
         texts.of,
-        group(u64::from(run.plan.work.reports))
+        group(u64::from(run.plan.all()))
     )
 }
 
@@ -592,9 +581,9 @@ fn reports(
             .rounded(u(3.0))
             .bg(color)
     };
-    // The report of now. What was done before a stop keeps the color of the saved ones.
+    // The report of now has the color of the saved ones. Only the step that stopped a run has another one.
     let advance = |advance: Advance, of: f32| match advance.stopped {
-        None => vec![filled(advance.done * of, now)],
+        None => vec![filled(advance.done * of, colors.ink)],
         Some(end) => vec![
             filled(advance.done * of, colors.ink),
             filled((end - advance.done) * of, now).min_w(u(STOP_MARK)),
@@ -677,6 +666,7 @@ fn describe(
     };
     match &entry.event {
         Event::Started => (texts.started.to_owned(), None),
+        Event::Continued => (texts.continued.to_owned(), None),
         Event::Waited { millis, rest, .. } => {
             let verb = if *rest { texts.rested } else { texts.waited };
             (format!("{verb} {}", seconds(*millis)), None)

@@ -331,7 +331,7 @@ texts! {
     save_copy: "Save a copy", "Guardar una copia";
     save_copy_help: "The stored original, compared with its checksum. Do not open a file that you do not trust.", "El original guardado, comparado con su suma de verificación. No abras un archivo en el que no confías.";
     saving: "Saving", "Guardando";
-    skipped: "Not a report", "No es un reporte";
+    skipped: "Left out", "Omitido";
     copy_saved: "Saved", "Guardada";
     copy_failed: "Not saved", "No se guardó";
     income: "Income", "Resultados";
@@ -406,7 +406,7 @@ texts! {
     review_now: "Your review", "Tu revisión";
     accept: "It is good, next", "Está bien, sigue";
     of: "of", "de";
-    continues: "Continues run", "Continúa la ejecución";
+    continued: "Continued", "Continuación";
     started: "Started", "Inicio";
     waited: "Wait", "Espera";
     rested: "Rest", "Descanso";
