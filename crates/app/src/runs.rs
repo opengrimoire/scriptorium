@@ -32,7 +32,7 @@ const LIST: f32 = 248.0;
 const CLOCK: f32 = 72.0;
 /// Width of the report of an entry.
 const TARGET: f32 = 150.0;
-/// Most reports that have a mark of their own in the progress. More of them share one bar.
+/// Most reports that have a mark of their own in the progress. More of them share one bar with one fill.
 const MARKS: u32 = 10;
 /// Shortest mark of the step that stopped a run.
 const STOP_MARK: f32 = 4.0;
@@ -609,15 +609,9 @@ fn reports(
     } else {
         // In a review, the report of now is one of the saved ones.
         let before = current.map_or(ended, |current| current.report);
-        vec![
-            mark()
-                .child(filled(before as f32 * one, colors.ink))
-                .children(
-                    current
-                        .into_iter()
-                        .flat_map(|current| advance(current, one)),
-                ),
-        ]
+        // One fill for all of them: the report of now is not a piece of its own, and a stop has no color here.
+        let done = before as f32 + current.map_or(0.0, |current| current.done);
+        vec![mark().child(filled(done * one, colors.ink))]
     };
     div()
         .flex()
