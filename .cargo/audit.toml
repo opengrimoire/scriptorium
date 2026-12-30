@@ -11,7 +11,4 @@ ignore = [
   "RUSTSEC-2026-0370",
   "RUSTSEC-2026-0371",
   "RUSTSEC-2026-0372",
-  # 2026-12-27: A message can cut the app off from D-Bus until it starts again. It is fixed in `zbus` 6.9.0, but GPUI 0.3.0
-  # brings 5.19.0. Remove this when GPUI uses the new one.
-  "RUSTSEC-2026-0724",
 ]
