@@ -110,10 +110,10 @@ fn zip(name: &str, content: &str) -> Vec<u8> {
 }
 
 /// The variable that makes a test write the example again. Set it once after a change of the columns.
-const UPDATE: &str = "UPDATE_FIXTURES";
+pub(super) const UPDATE: &str = "UPDATE_FIXTURES";
 
 /// The folder with an example of the files, which other programs use in their tests.
-fn example_folder() -> std::path::PathBuf {
+pub(super) fn example_folder() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/example/cnbv/ALFA")
 }
 

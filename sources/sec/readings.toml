@@ -1,0 +1,16 @@
+# The numbers that the SEC read from the annual reports of companies of other sources.
+#
+# Some companies of Mexico also send their annual report to the SEC. The SEC publishes the numbers that it read from
+# the XBRL of each filer, in one file for each filer. They are a second reading of the numbers of the first source.
+#
+# The folder of the files. The name of a file has the number of its filer.
+site = "https://data.sec.gov/api/xbrl/companyfacts/"
+
+# `id` is the company in the list of its source, and `cik` is its number at the SEC.
+reading = [
+  { source = "cnbv", id = "AMX", cik = 1129137 },
+  { source = "cnbv", id = "FEMSA", cik = 1061736 },
+  { source = "cnbv", id = "KOF", cik = 910631 },
+  { source = "cnbv", id = "CEMEX", cik = 1076378 },
+  { source = "cnbv", id = "ASUR", cik = 1123452 },
+]

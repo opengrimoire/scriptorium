@@ -5,22 +5,18 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::time::Duration;
 
-use jiff::Timestamp;
-use scriptorium_protocol::{Seconds, Statement, StopReason};
+use scriptorium_protocol::Statement;
 use serde::Deserialize;
 
 use super::{CERTIFICATE, SOURCE};
 use crate::config::Settings;
 use crate::definitions::Definition;
-use crate::engine::{Reaction, World};
+use crate::engine::World;
 use crate::files::{sha256, write_new};
 use crate::folders::Folders;
-use crate::http::Client;
-use crate::plan::{is_full, left_to_wait, since_rest};
-use crate::records::Records;
 use crate::taxonomy::Taxonomy;
+use crate::visit::{self, Visit};
 use crate::{Error, Result};
 
 /// The tracked list of files.
@@ -65,6 +61,14 @@ struct Version {
 struct Needed {
     path: String,
     sha256: String,
+}
+
+impl Needed {
+    /// Says what is wrong with an answer, or nothing if it is this file.
+    fn problem(&self, content: &[u8]) -> Option<String> {
+        let checksum = sha256(content);
+        (checksum != self.sha256).then(|| format!("the file has the checksum {checksum}"))
+    }
 }
 
 impl List {
@@ -174,20 +178,6 @@ impl Version {
     }
 }
 
-/// What a visit to the site needs. The caller holds the lock of the source.
-pub struct Visit<'a, W> {
-    /// The clock and the chance.
-    pub world: &'a mut W,
-    /// The folders.
-    pub folders: &'a Folders,
-    /// The settings.
-    pub settings: &'a Settings,
-    /// The records, which know when the source got its last request.
-    pub records: &'a mut Records,
-    /// The source, with its waits.
-    pub definition: &'a Definition,
-}
-
 impl<W: World> Visit<'_, W> {
     /// Gets the files of a version that are not here, one at a time, and tells each one that arrives.
     ///
@@ -197,43 +187,24 @@ impl<W: World> Visit<'_, W> {
     ///
     /// Fails during the pause after a refusal. Stops at the first answer that is not the expected file, and keeps
     /// that answer.
-    pub fn get(&mut self, list: &List, version: &str, mut tell: impl FnMut(&str)) -> Result<()> {
+    pub fn get_names(
+        &mut self,
+        list: &List,
+        version: &str,
+        mut tell: impl FnMut(&str),
+    ) -> Result<()> {
         let version = list.version(version)?;
-        let program = self
-            .definition
-            .client
-            .as_deref()
-            .ok_or_else(|| Error::form("the source")("it does not name the program"))?;
-        let refusals = self.records.refusals(SOURCE)?;
-        if let Some(until) = self
-            .definition
-            .pipeline
-            .paused_until(&refusals, self.world.now())
-        {
-            return Err(Error::Paused {
-                name: SOURCE.to_owned(),
-                until,
-            });
-        }
-        let client = Client::new(&list.site, program, Some(CERTIFICATE))?;
+        let client = self.client(&list.site, Some(CERTIFICATE))?;
         let missing: Vec<&Needed> = version.missing(self.folders).collect();
         for file in missing {
-            let since = self.wait()?;
-            if is_full(self.folders, self.settings) {
-                return Err(Error::NotFound("enough free space".to_owned()));
-            }
             let address = format!("{}{}/{}", list.site, version.id, file.path);
-            self.records
-                .note_pace(SOURCE, self.world.now(), since + 1)?;
-            let reaction = client.ask(&address, None);
-            // The next wait counts from the answer.
-            self.records
-                .note_pace(SOURCE, self.world.now(), since + 1)?;
-            if let Some(detail) = self.problem(file, &reaction)? {
-                self.keep(&address, &reaction)?;
-                return Err(Error::form("an answer of the site")(format!(
-                    "{address}: {detail}. Nothing else was asked"
-                )));
+            let reaction = self.ask(&client, &address)?;
+            let problem = reaction.problem.as_ref().map_or_else(
+                || file.problem(&reaction.content),
+                |problem| Some(problem.detail.clone()),
+            );
+            if let Some(detail) = problem {
+                return Err(self.stop("taxonomy", &address, &reaction, &detail));
             }
             write_new(
                 &version.place(self.folders, file),
@@ -243,51 +214,6 @@ impl<W: World> Visit<'_, W> {
             tell(&file.path);
         }
         Ok(())
-    }
-
-    fn problem(&mut self, file: &Needed, reaction: &Reaction) -> Result<Option<String>> {
-        if let Some(problem) = &reaction.problem {
-            if problem.reason == StopReason::Refused {
-                self.records
-                    .add_refusal(SOURCE, self.world.now(), &problem.detail)?;
-            }
-            return Ok(Some(problem.detail.clone()));
-        }
-        let checksum = sha256(&reaction.content);
-        Ok((checksum != file.sha256).then(|| format!("the file has the checksum {checksum}")))
-    }
-
-    /// Saves an answer that is not the file, so that a person can see it without another request.
-    fn keep(&self, address: &str, reaction: &Reaction) -> Result<()> {
-        let Some(status) = reaction.status else {
-            return Ok(());
-        };
-        let folder = self
-            .folders
-            .unexpected()
-            .join(SOURCE)
-            .join(format!("taxonomy-{}", self.world.now().as_millisecond()));
-        let head = format!("{address}\n{status}\n{}", reaction.headers);
-        write_new(&folder.join("answer"), &reaction.content, || {
-            Ok::<(), Error>(())
-        })?;
-        write_new(&folder.join("headers.txt"), head.as_bytes(), || Ok(()))
-    }
-
-    /// Waits until the next request can go out. Returns the requests since the last rest.
-    fn wait(&mut self) -> Result<u32> {
-        let pipeline = &self.definition.pipeline;
-        let pace = self.records.pace(SOURCE)?;
-        let mut since = since_rest(pipeline, pace, self.world.now());
-        if let Some(rest) = pipeline.rest.filter(|_| pipeline.rests_before(since, 1)) {
-            let millis = self.world.random(rest.wait)?;
-            self.world.sleep(Duration::from_millis(u64::from(millis)));
-            since = 0;
-        }
-        let wait = Seconds::millis(self.world.random(pipeline.allowed(pipeline.wait))?);
-        let left = left_to_wait(pace, wait, 1, self.world.now());
-        self.world.sleep(Duration::from_millis(left));
-        Ok(since)
     }
 }
 
@@ -304,50 +230,20 @@ pub fn get(
     version: &str,
     tell: impl FnMut(&str),
 ) -> Result<()> {
-    let lock =
-        crate::recovery::lock(folders, SOURCE)?.ok_or_else(|| Error::Busy(SOURCE.to_owned()))?;
-    let mut records = Records::open(&folders.records())?;
-    crate::recovery::recover_source(folders, &mut records, SOURCE, &lock, Timestamp::now())?;
-    Visit {
-        world,
-        folders,
-        settings,
-        records: &mut records,
-        definition,
-    }
-    .get(&List::tracked()?, version, tell)
+    let list = List::tracked()?;
+    visit::start(folders, settings, definition, world, |visit| {
+        visit.get_names(&list, version, tell)
+    })
 }
 
 #[cfg(test)]
 pub(super) mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    use scriptorium_protocol::Wait;
-
     use super::*;
     use crate::definitions::sources;
-    use crate::fake::{Site, answer};
-
-    /// A clock that only moves when somebody waits.
-    struct Clock {
-        now: Timestamp,
-        waits: Vec<u64>,
-    }
-
-    impl World for Clock {
-        fn now(&self) -> Timestamp {
-            self.now
-        }
-
-        fn sleep(&mut self, time: Duration) {
-            self.waits.push(u64::try_from(time.as_millis()).unwrap());
-            self.now = self.now.checked_add(time).unwrap();
-        }
-
-        fn random(&mut self, wait: Wait) -> Result<u32> {
-            Ok(wait.from.as_millis())
-        }
-    }
+    use crate::fake::{Clock, Site, answer};
+    use crate::records::Records;
 
     fn list(site: &str, files: &[(&str, &str)]) -> List {
         List {
@@ -380,10 +276,7 @@ pub(super) mod tests {
             .find(|source| source.id == SOURCE)
             .unwrap();
         let mut records = Records::open(&folders.records()).unwrap();
-        let mut clock = Clock {
-            now: Timestamp::now(),
-            waits: Vec::new(),
-        };
+        let mut clock = Clock::new();
         let result = Visit {
             world: &mut clock,
             folders,
@@ -391,7 +284,7 @@ pub(super) mod tests {
             records: &mut records,
             definition: &definition,
         }
-        .get(list, "v1", |_| {});
+        .get_names(list, "v1", |_| {});
         (result, clock.waits, records)
     }
 
