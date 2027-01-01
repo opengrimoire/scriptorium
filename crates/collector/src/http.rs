@@ -26,8 +26,17 @@ const LARGEST: u64 = 100_000_000;
 const GOOD: u16 = 200;
 /// Statuses of a site that does not want the request.
 const REFUSALS: [u16; 4] = [401, 403, 429, 503];
+/// Refusals that can end by themselves: the site blocks us, or it is busy. A site that asks for a login does not
+/// change its answer.
+const PASSING: [u16; 3] = [403, 429, 503];
+
 /// Headers that identify a session. They are never saved.
 const PRIVATE_HEADERS: [&str; 2] = ["set-cookie", "set-cookie2"];
+
+/// Tells whether a status is a refusal that can end by itself, so that one later try has sense.
+fn can_pass_later(status: u16) -> bool {
+    PASSING.contains(&status)
+}
 
 /// The fields of a form, in their order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -177,6 +186,7 @@ fn receive(answer: ureq::http::Response<ureq::Body>) -> Reaction {
         status: Some(status),
         headers,
         content,
+        passes: matches!(problem, Some((StopReason::Refused, _))) && can_pass_later(status),
         problem: problem.map(|(reason, detail)| Problem { reason, detail }),
         other: None,
     }

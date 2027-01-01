@@ -127,23 +127,25 @@ impl CnbvScript {
         self.send(&page, form)
     }
 
-    /// Reads the answer of a page. The first problem wins.
+    /// Reads the answer of a page. A test for people wins over any other problem, because only a person can pass it:
+    /// the run must not try again by itself. After it, the first problem wins.
     fn read<T>(
         mut reaction: Reaction,
         read: impl FnOnce(&str) -> std::result::Result<T, String>,
     ) -> (Reaction, Option<T>) {
-        if reaction.problem.is_some() {
-            return (reaction, None);
-        }
         let start = &reaction.content[..reaction.content.len().min(START_OF_PAGE)];
         if String::from_utf8_lossy(start)
             .to_lowercase()
             .contains(TEST_FOR_PEOPLE)
         {
+            reaction.passes = false;
             reaction.problem = Some(Problem {
                 reason: StopReason::Refused,
                 detail: "the site shows a test for people".to_owned(),
             });
+            return (reaction, None);
+        }
+        if reaction.problem.is_some() {
             return (reaction, None);
         }
         match read(&String::from_utf8_lossy(&reaction.content)) {
@@ -300,7 +302,7 @@ impl CnbvScript {
         form.set("__EVENTTARGET", DOWNLOAD);
         form.set("__EVENTARGUMENT", "");
         let reaction = self.send(address, Some(form));
-        if reaction.problem.is_some() || reaction.content.starts_with(ZIP) {
+        if reaction.problem.is_none() && reaction.content.starts_with(ZIP) {
             return reaction;
         }
         Self::read(reaction, |_| {

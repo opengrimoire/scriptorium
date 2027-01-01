@@ -72,7 +72,7 @@ impl Place {
                 }
             }
             Event::Request { step, .. } => place(Moment::Working, Some(usize::from(*step))),
-            Event::Answer { .. } | Event::Skipped { .. } => {
+            Event::Answer { .. } | Event::Skipped { .. } | Event::Refused { .. } => {
                 place(Moment::Working, last_request(before))
             }
             Event::Saved { .. } | Event::Accepted => {
@@ -361,14 +361,20 @@ impl Advance {
             RunState::Finished => return None,
             RunState::Review => return at(count.now(), 1.0, None),
             RunState::Stopped { reason } => Some(reason),
-            RunState::Requesting | RunState::Waiting { .. } | RunState::Resting { .. } => None,
+            RunState::Requesting
+            | RunState::Waiting { .. }
+            | RunState::Resting { .. }
+            | RunState::Refused { .. } => None,
         };
         let begun = log
             .iter()
             .rposition(|entry| {
                 matches!(
                     entry.event,
-                    Event::Saved { .. } | Event::Skipped { .. } | Event::Continued
+                    Event::Saved { .. }
+                        | Event::Skipped { .. }
+                        | Event::Continued
+                        | Event::Refused { .. }
                 )
             })
             .map_or(0, |ended| ended + 1);
@@ -674,6 +680,18 @@ mod tests {
             at(works.clone(), 0, &[ask(0), wait(1), ask(1)], 0),
             Some((0, 0.5, None))
         );
+        // After a refusal, the report starts again at the first step of a session, and its mark starts empty.
+        let again = [
+            ask(0),
+            wait(1),
+            ask(1),
+            Event::Refused { detail: None },
+            wait(0),
+        ];
+        let refused = RunState::Refused {
+            until: Timestamp::from_second(40).unwrap(),
+        };
+        assert_eq!(at(refused, 0, &again, 0), Some((0, 0.0, None)));
         // The next report of a group starts at its page, and its mark starts empty.
         let next = [ask(3), saved(), wait(2)];
         assert_eq!(at(works.clone(), 1, &next, 0), Some((1, 0.0, None)));

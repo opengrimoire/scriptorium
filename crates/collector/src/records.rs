@@ -704,6 +704,52 @@ impl Records {
         })
     }
 
+    /// Writes that the source refused a request of a run, and the long wait before the run tries one time more,
+    /// together. The refusal counts for the pause of the source, as one that stops a run does.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the end of the wait cannot be counted, or if the records cannot be written.
+    pub fn note_refusal(
+        &mut self,
+        run: RunId,
+        now: Timestamp,
+        target: Option<&Target>,
+        detail: &str,
+        millis: u64,
+        step: Option<u16>,
+    ) -> Result<()> {
+        let until = now
+            .checked_add(std::time::Duration::from_millis(millis))
+            .map_err(Error::form("the end of a wait"))?;
+        let refused = Event::Refused {
+            detail: (!detail.is_empty()).then(|| detail.to_owned()),
+        };
+        let waited = Event::Waited {
+            millis,
+            rest: true,
+            step,
+        };
+        self.change(|transaction| {
+            transaction.execute(
+                "UPDATE runs SET state = ?2, current = coalesce(?3, current) WHERE id = ?1",
+                params![
+                    run,
+                    json(&RunState::Refused { until })?,
+                    target.map(json).transpose()?,
+                ],
+            )?;
+            add_entry(transaction, run, now, target, &refused)?;
+            add_entry(transaction, run, now, target, &waited)?;
+            transaction.execute(
+                "INSERT INTO refusals (source, at, detail)
+                 SELECT source, ?2, ?3 FROM runs WHERE id = ?1 ON CONFLICT DO NOTHING",
+                params![run, now.to_string(), detail],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Writes that a request goes out now. This must return before the request leaves.
     ///
     /// # Errors

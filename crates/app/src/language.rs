@@ -393,6 +393,7 @@ texts! {
     requesting: "Asking", "Preguntando";
     waiting: "Waiting", "Esperando";
     resting: "Resting", "Descansando";
+    refused_waiting: "Refused, waiting", "Rechazado, en espera";
     in_review: "Waiting for your review", "Espera tu revisión";
     finished: "Finished", "Terminada";
     by_person: "Stopped by you", "Detenida por ti";
@@ -518,6 +519,7 @@ impl Texts {
             RunState::Requesting => self.requesting,
             RunState::Waiting { .. } => self.waiting,
             RunState::Resting { .. } => self.resting,
+            RunState::Refused { .. } => self.refused_waiting,
             RunState::Review => self.in_review,
             RunState::Stopped { reason } => self.stop_reason(*reason),
             RunState::Finished => self.finished,

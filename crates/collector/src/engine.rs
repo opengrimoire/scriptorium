@@ -99,6 +99,9 @@ pub struct Reaction {
     pub content: Vec<u8>,
     /// What is wrong, if something is.
     pub problem: Option<Problem>,
+    /// Tells whether a refusal can end by itself, so that one later try has sense. A site that asks for a login or
+    /// for a test for people does not change its answer.
+    pub passes: bool,
     /// What the source calls the document, if it is not a report that the script gets. The run goes on without it.
     pub other: Option<String>,
 }
@@ -170,6 +173,9 @@ impl World for RealWorld {
 /// Why the work ended early.
 #[derive(Debug)]
 enum Halt {
+    /// The source refused a request, and the refusal can end by itself. The run tries one time more after a long
+    /// wait, if it did not already.
+    Refused(Problem),
     /// The run stops, and the records say why.
     Stop(Problem),
     /// The document is not a report, so the run goes on with the next one.
@@ -200,6 +206,8 @@ pub struct Memory {
     is_open: bool,
     /// When the last rest of this run ended.
     rested: Option<Timestamp>,
+    /// Whether the run waited after a refusal and no report ended since then. Another refusal stops it.
+    tried_again: bool,
 }
 
 /// A run that works.
@@ -231,7 +239,7 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
     pub fn work(mut self) -> Result<()> {
         let (state, event) = match self.follow() {
             Ok(()) => (RunState::Finished, Event::Finished),
-            Err(Halt::Stop(problem)) => (
+            Err(Halt::Stop(problem) | Halt::Refused(problem)) => (
                 RunState::Stopped {
                     reason: problem.reason,
                 },
@@ -253,13 +261,25 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
         for group in &prepared.groups {
             let mut searched = false;
             for (done, job) in group.jobs.iter().enumerate() {
-                self.make_ready(group, searched, group.jobs.len() - done)?;
-                searched = true;
-                let is_here = match self.report(group, job) {
-                    Ok(()) => true,
-                    Err(Halt::Skip) => false,
-                    Err(halt) => return Err(halt),
+                let is_here = loop {
+                    let ended = match self.make_ready(group, searched, group.jobs.len() - done) {
+                        Ok(()) => {
+                            searched = true;
+                            self.report(group, job)
+                        }
+                        Err(halt) => Err(halt),
+                    };
+                    match ended {
+                        Ok(()) => break true,
+                        Err(Halt::Skip) => break false,
+                        Err(Halt::Refused(problem)) if !self.memory.tried_again => {
+                            self.try_later(&problem, &job.target)?;
+                        }
+                        Err(halt) => return Err(halt),
+                    }
                 };
+                // A report ended, so the source answers us. The next refusal can wait again.
+                self.memory.tried_again = false;
                 left = left.saturating_sub(1);
                 if is_here && prepared.plan.order.review && left > 0 {
                     self.review(&job.target)?;
@@ -267,6 +287,42 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
             }
         }
         Ok(())
+    }
+
+    /// Waits a long time after a refusal that can end by itself, and records both. The run then asks again for the
+    /// report that it was on, from its first step. It does this one time: a refusal that comes before a report ends
+    /// stops the run.
+    fn try_later(&mut self, problem: &Problem, target: &Target) -> Step<()> {
+        let millis = u64::from(
+            self.world
+                .random(self.prepared.definition.pipeline.try_again)?,
+        );
+        let step = self.first_of_session();
+        self.records.note_refusal(
+            self.run,
+            self.world.now(),
+            Some(target),
+            &problem.detail,
+            millis,
+            step,
+        )?;
+        self.power()?;
+        self.memory.tried_again = true;
+        self.sleep(millis)?;
+        self.memory.rested = Some(self.world.now());
+        self.memory.is_open = false;
+        Ok(())
+    }
+
+    /// The first step of a session, which comes after a pause that ends the session.
+    fn first_of_session(&self) -> Option<u16> {
+        self.prepared
+            .definition
+            .pipeline
+            .steps
+            .iter()
+            .position(|step| step.each == Each::Session)
+            .and_then(|step| u16::try_from(step).ok())
     }
 
     /// Makes sure that the source knows the search of a group. After a long pause, it opens a session and searches
@@ -293,11 +349,7 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
             let since = since_rest(pipeline, self.pace()?, self.world.now());
             if pipeline.rests_before(since, next) {
                 // The rest ends the session, so its first step comes next.
-                let first = pipeline
-                    .steps
-                    .iter()
-                    .position(|step| step.each == Each::Session);
-                self.rest(first.and_then(|step| u16::try_from(step).ok()), None)?;
+                self.rest(self.first_of_session(), None)?;
             }
             if !self.memory.is_open {
                 self.steps(Each::Session, group, None)?;
@@ -460,7 +512,14 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
             self.power()?;
         }
         if let Some(problem) = reaction.problem.take() {
-            return Err(Halt::Stop(self.keep(problem, &address, &reaction)));
+            let problem = self.keep(problem, &address, &reaction);
+            return Err(
+                if reaction.passes && problem.reason == StopReason::Refused {
+                    Halt::Refused(problem)
+                } else {
+                    Halt::Stop(problem)
+                },
+            );
         }
         if let (Some(kind), Some(job)) = (reaction.other.take(), call.job) {
             return Err(self.leave_out(job, kind)?);
@@ -487,7 +546,8 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
         let Some(status) = reaction.status else {
             return problem;
         };
-        // A run that continued can stop again. Each stop has its own folder, so nothing is written twice.
+        // A run can meet more than one problem: it tries again after a refusal, and a person can continue it. Each
+        // problem has its own folder, so nothing is written twice.
         let source = self.folders.unexpected().join(self.prepared.definition.id);
         let folder = (1_u32..)
             .map(|stop| match stop {
@@ -559,9 +619,8 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
         target: Option<&Target>,
     ) -> Step<()> {
         let now = self.world.now();
-        let mut left = Duration::from_millis(millis);
         let until = now
-            .checked_add(left)
+            .checked_add(Duration::from_millis(millis))
             .map_err(Error::form("the end of a wait"))?;
         let state = if rest {
             RunState::Resting { until }
@@ -576,6 +635,12 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
             Some(&Event::Waited { millis, rest, step }),
         )?;
         self.power()?;
+        self.sleep(millis)
+    }
+
+    /// Lets a time pass, and looks at the commands of the person during it.
+    fn sleep(&mut self, millis: u64) -> Step<()> {
+        let mut left = Duration::from_millis(millis);
         // It counts the time that passed, not the clock, because the system can correct the clock.
         while !left.is_zero() {
             self.look(false)?;

@@ -3,7 +3,7 @@
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use scriptorium_protocol::{Each, Localized, Pipeline, Quarter, ScriptState, Seconds};
+use scriptorium_protocol::{Each, Localized, Pipeline, Quarter, ScriptState, Seconds, Wait};
 
 use crate::check::Rules;
 use crate::{Error, Result};
@@ -15,6 +15,8 @@ use crate::{Error, Result};
 struct Limit {
     /// Shortest time between a refusal and the start of a run.
     after_refusal: Seconds,
+    /// Longest wait of a run after a refusal, before it tries one time more. The shortest is `after_refusal`.
+    longest_after_refusal: Seconds,
     /// Shortest wait between two requests.
     shortest_wait: Seconds,
     /// Rests that the source needs.
@@ -30,9 +32,11 @@ struct LimitRest {
 }
 
 /// CNBV does not publish a limit. It refused us after 651 requests at about 3 seconds each. After a refusal, it
-/// answered again 27 minutes later one time, and some hours later another time.
+/// answered again 27 minutes later one time, and some hours later another time. With 2 to 5 minutes between requests,
+/// it refused 3 of 1453, with no relation to the pace or the count, and the same request passed 30 minutes later or more.
 const CNBV: Limit = Limit {
     after_refusal: Seconds::whole(30 * 60),
+    longest_after_refusal: Seconds::whole(45 * 60),
     shortest_wait: Seconds::whole(30),
     rest: Some(LimitRest {
         every: 100,
@@ -44,6 +48,7 @@ const CNBV: Limit = Limit {
 /// answers again when the requests stay below the limit for 10 minutes. The pause is twice that.
 const SEC: Limit = Limit {
     after_refusal: Seconds::whole(20 * 60),
+    longest_after_refusal: Seconds::whole(30 * 60),
     shortest_wait: Seconds::millis(125),
     rest: None,
 };
@@ -51,6 +56,7 @@ const SEC: Limit = Limit {
 /// The invented source uses no network. Its short waits and its short pause only show how a run works.
 const PRACTICE: Limit = Limit {
     after_refusal: Seconds::whole(20),
+    longest_after_refusal: Seconds::whole(30),
     shortest_wait: Seconds::whole(1),
     rest: None,
 };
@@ -279,6 +285,10 @@ fn within(limit: Limit, mut pipeline: Pipeline) -> std::result::Result<Pipeline,
     }
     pipeline.shortest_wait = limit.shortest_wait;
     pipeline.after_refusal = limit.after_refusal;
+    pipeline.try_again = Wait {
+        from: limit.after_refusal,
+        to: limit.longest_after_refusal.max(limit.after_refusal),
+    };
     Ok(pipeline)
 }
 
@@ -306,6 +316,9 @@ mod tests {
             let source = find(id);
             assert!(regions.iter().any(|region| region.id == source.region));
             assert!(source.pipeline.wait.from >= source.pipeline.shortest_wait);
+            // The try after a refusal never comes before a person could continue, and its moment is random.
+            let again = source.pipeline.try_again;
+            assert!(again.from >= source.pipeline.after_refusal && again.is_random());
             assert_eq!(source.script, ScriptState::Working);
             assert!(source.client.is_some() || id == "practice");
             if source.file_ending.is_some() {

@@ -40,9 +40,9 @@ Scriptorium does that work once, in the open:
 - People can compare their own result with ours and tell us about a difference.
 - At CNBV (Mexico), the shortest random wait between requests is 30 seconds.
 - When a run stops for any reason, the program sends a notification and does not continue. Everything that it already downloaded stays. The notification arrives only on the computer with the app, while the app is open. If the app was closed or disconnected, it tells the person when it connects again.
-- Before a run, the person chooses whether it stops for a review after each report or continues to the end of the plan. A run without reviews also continues when the computer with the app disconnects. A refusal, an error or an unexpected answer still stops it.
+- Before a run, the person chooses whether it stops for a review after each report or continues to the end of the plan. A run without reviews also continues when the computer with the app disconnects. An error, an unexpected answer or a second refusal still stops it.
 - Before a run, the app shows about how much space the reports need, and warns if the disk may not have it. The number comes from the reports that are here. Later, the published data gives the real sizes, and the app uses them.
-- After a refusal, no run of that source can start for a time that the code sets: 30 minutes at CNBV. The app shows this time in the button. Nothing continues alone when it ends: a person starts or continues a run.
+- After a refusal, no run of that source can start for a time that the code sets: 30 minutes at CNBV. The app shows this time in the button. A run that meets a refusal waits a random time that is not shorter than this (30 to 45 minutes at CNBV). Then it opens a new session and asks one time more for the same report. If the source refuses again before a report ends, the run stops. Nothing else continues alone: a person starts or continues a stopped run.
 - After a power cut, no run continues alone. The app shows what was saved and what is missing, and a person continues the run for the rest. A run that continues keeps its number and its log. Each file is on the disk before the next request goes out.
 - The program is a desktop app, never a mobile one. It shows the data and manages the pipelines. It can also have a few screens that explain the pipelines, and nothing else.
 - Everything is in Rust, with two parts. The collector has the scripts, the limits, the files and their records, and works without a display. The app only shows its state and sends it commands. The interface uses GPUI.
@@ -76,7 +76,8 @@ Scriptorium does that work once, in the open:
 - **Never delete a downloaded original without the maintainer's confirmation.** Each one cost a request to a public server. Save it as soon as it arrives, unchanged.
 - Send one request at a time to each source, never from two processes. The code enforces the shortest wait of each source. If the source publishes its limit, the shortest wait stays clearly below that rate, and the wait can be fixed (SEC: 0.125 seconds, when 10 requests per second are allowed). If it does not, the wait is random: the code suggests a longest wait, and the person can choose another one. When in doubt, wait longer. Do not weaken a limit without the maintainer's approval.
 - Look for the path with the fewest requests before you write a script. Never request the same thing twice.
-- A block, a captcha or an unexpected answer stops the run and shows what happened. Do not retry. The maintainer decides when to continue.
+- A captcha, a login or an unexpected answer stops the run and shows what happened. Do not retry. The maintainer decides when to continue.
+- A block by status (403, 429 or 503) gets one more try from the run itself, after the long random wait that the code sets. CNBV blocked 3 of 1,453 requests with no relation to the pace, and each of these requests passed later. A second block stops the run. Each block keeps its answer and its request as evidence. Do not add more tries or shorten this wait without the maintainer's approval.
 - Do not bypass a block, login or captcha, and do not pretend to be a person or a browser. Use an honest client name.
 - Never turn off TLS verification.
 - Never put personal details in a request. If a source requires a contact, use the project contact from the configuration.

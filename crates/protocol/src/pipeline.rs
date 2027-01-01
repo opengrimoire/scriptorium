@@ -21,6 +21,10 @@ pub struct Pipeline {
     /// Shortest time between a refusal of the source and the start of a run. The file of the source cannot set it.
     #[serde(default)]
     pub after_refusal: Seconds,
+    /// How long a run waits after a refusal before it tries one time more. It is never shorter than `after_refusal`.
+    /// The file of the source cannot set it.
+    #[serde(default)]
+    pub try_again: Wait,
     /// Usual wait between two requests.
     pub wait: Wait,
     /// The long pauses, if there are any.
@@ -96,7 +100,7 @@ impl TryFrom<f64> for Seconds {
 }
 
 /// A random wait, evenly from the shortest to the longest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Wait {
     /// Shortest wait.
@@ -448,6 +452,7 @@ mod tests {
             ],
             shortest_wait: Seconds::whole(30),
             after_refusal: Seconds::whole(1800),
+            try_again: wait(1800, 2700),
             wait: wait(30, 60),
             rest: Some(Rest {
                 every: 100,

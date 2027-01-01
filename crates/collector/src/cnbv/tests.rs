@@ -43,6 +43,8 @@ enum Fault {
     OtherQuarter,
     TwoFiles,
     Refusal,
+    RefusalOnce,
+    RefusalWithTest,
     Cut,
 }
 
@@ -176,6 +178,7 @@ fn behave(heard: &Heard, fault: Fault) -> Vec<u8> {
                     "report",
                 ),
                 Fault::Refusal if trouble => answer(403, "", b"The request is blocked."),
+                Fault::RefusalWithTest if trouble => answer(403, "", b"<div>Captcha</div>"),
                 _ => page(
                     "<td>Informaci&#243;n <b>Financiera</b> Trimestral\n XBRL</td>\
                      <a href=\"javascript:__doPostBack(&#39;DataViewContenido$DescargaArchivo&#39;,&#39;&#39;)\">x</a>",
@@ -275,7 +278,16 @@ struct Done {
 
 /// Gets the reports 20 and 10, in this order, from a site with a fault.
 fn run(fault: Fault) -> Done {
-    let site = Site::new(move |heard| behave(heard, fault));
+    let mut pages = 0_u32;
+    let site = Site::new(move |heard| {
+        let is_page = heard.method == "GET" && heard.path.starts_with("/Detalle.aspx?enc=10");
+        pages += u32::from(is_page);
+        match fault {
+            Fault::RefusalOnce if pages > 1 => behave(heard, Fault::None),
+            Fault::RefusalOnce => behave(heard, Fault::Refusal),
+            _ => behave(heard, fault),
+        }
+    });
     let folder = tempfile::tempdir().unwrap();
     let folders = Folders::new(folder.path(), folder.path(), false);
     let mut records = Records::open(&folders.records()).unwrap();
@@ -498,7 +510,16 @@ fn a_problem_stops_before_another_request() {
             1,
             "not a quarterly report",
         ),
-        (Fault::Refusal, StopReason::Refused, 7, 1, "403"),
+        // The run waits and asks one time more, from the page of the search.
+        (Fault::Refusal, StopReason::Refused, 11, 1, "403"),
+        // Only a person passes a test, so nothing more goes out.
+        (
+            Fault::RefusalWithTest,
+            StopReason::Refused,
+            7,
+            1,
+            "test for people",
+        ),
         (Fault::NotAZip, StopReason::Unexpected, 8, 1, "not a ZIP"),
         (Fault::Cut, StopReason::Connection, 8, 1, "not complete"),
         // This file is saved, because it is what the site has.
@@ -656,4 +677,20 @@ fn a_report_of_another_quarter_is_left_out_and_the_run_goes_on() {
         left_out[0].contains("of 2026-Q3 and not of 2026-Q1"),
         "{left_out:?}"
     );
+}
+
+#[test]
+fn a_refusal_that_passes_costs_a_long_wait_and_one_new_session() {
+    let done = run(Fault::RefusalOnce);
+    assert_eq!(done.run.state, RunState::Finished, "{:?}", done.detail);
+    assert_eq!(done.saved.len(), 2);
+    // Seven requests until the refusal. Then the page of the search, the search, and three requests for the report.
+    assert_eq!((done.run.requests, done.heard.len()), (12, 12));
+    let pipeline = find_source(false, SOURCE).unwrap().pipeline;
+    assert!(pipeline.try_again.from >= pipeline.after_refusal);
+    assert!(done.seconds >= i64::from(pipeline.try_again.from.as_millis() / 1000));
+    let kept = Folders::new(done.folder.path(), done.folder.path(), false)
+        .unexpected()
+        .join("cnbv/1/answer");
+    assert!(kept.is_file(), "the refused answer stays");
 }

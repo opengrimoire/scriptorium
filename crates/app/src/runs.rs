@@ -194,7 +194,7 @@ fn name_of(catalog: Option<&Catalog>, source: &str, target: &Target) -> String {
 fn tone(state: &RunState, colors: Theme) -> Hsla {
     match state {
         RunState::Requesting | RunState::Waiting { .. } | RunState::Resting { .. } => colors.select,
-        RunState::Review => colors.caution,
+        RunState::Review | RunState::Refused { .. } => colors.caution,
         RunState::Finished => colors.positive,
         RunState::Stopped { reason } => stop_tone(*reason, colors),
     }
@@ -214,7 +214,10 @@ fn stop_tone(reason: StopReason, colors: Theme) -> Hsla {
 
 /// Tells whether the run waits before a request.
 fn is_waiting(state: &RunState) -> bool {
-    matches!(state, RunState::Waiting { .. } | RunState::Resting { .. })
+    matches!(
+        state,
+        RunState::Waiting { .. } | RunState::Resting { .. } | RunState::Refused { .. }
+    )
 }
 
 impl Render for RunsView {
@@ -694,6 +697,7 @@ fn describe(
         Event::Skipped { kind } => (texts.skipped.to_owned(), Some(kind.clone())),
         Event::ReviewAsked => (texts.review_asked.to_owned(), None),
         Event::Accepted => (texts.accepted.to_owned(), None),
+        Event::Refused { detail } => (texts.refused.to_owned(), detail.as_deref().map(sentence)),
         Event::Stopped { reason, detail } => (
             texts.stop_reason(*reason).to_owned(),
             detail.as_deref().map(sentence),
@@ -722,6 +726,7 @@ fn line(
             ..
         } => colors.text,
         Event::Stopped { reason, .. } => stop_tone(*reason, colors),
+        Event::Refused { .. } => colors.caution,
         Event::Waited { .. } => colors.text_2,
         Event::Checked {
             check: Check::Unread { .. } | Check::Done { failed: 1.., .. },

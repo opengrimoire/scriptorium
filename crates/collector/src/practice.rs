@@ -27,6 +27,9 @@ const MISTAKE: &str = "2025-Q1";
 const ANSWER: Duration = Duration::from_millis(150);
 /// The report that meets the trouble, so one good report comes before it.
 const TROUBLE_AT: u32 = 2;
+/// Times in a row that the invented source refuses. A run waits after the first one and tries one time more, so the
+/// second one stops it.
+const REFUSALS: u32 = 2;
 
 /// Fills the list of the invented source, the first time.
 ///
@@ -78,7 +81,9 @@ pub struct PracticeScript {
     practice: Practice,
     /// Report that meets the trouble, from 1.
     trouble_at: u32,
-    /// Reports whose page was asked for.
+    /// Times in a row that the trouble comes.
+    times: u32,
+    /// Requests for the page of a report.
     pages: u32,
     answer: Duration,
 }
@@ -90,6 +95,11 @@ impl PracticeScript {
         Self {
             practice,
             trouble_at: TROUBLE_AT.min(reports),
+            times: if practice == Practice::Refusal {
+                REFUSALS
+            } else {
+                1
+            },
             pages: 0,
             answer: ANSWER,
         }
@@ -105,7 +115,7 @@ impl PracticeScript {
     }
 
     fn in_trouble(&self) -> bool {
-        self.pages == self.trouble_at
+        (self.trouble_at..self.trouble_at + self.times).contains(&self.pages)
     }
 }
 
@@ -141,6 +151,7 @@ impl Script for PracticeScript {
                 return Reaction {
                     status: Some(status),
                     content: detail.as_bytes().to_vec(),
+                    passes: reason == StopReason::Refused,
                     problem: Some(Problem {
                         reason,
                         detail: detail.to_owned(),

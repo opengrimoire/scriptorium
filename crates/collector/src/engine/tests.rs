@@ -53,11 +53,15 @@ impl World for TestWorld {
     }
 }
 
-/// Remembers when each request went out.
+/// Remembers when each request went out, and refuses the requests that a test chooses.
 struct Spy {
     script: PracticeScript,
     clock: Clock,
     sent: Rc<Cell<Vec<Timestamp>>>,
+    refused: Vec<u32>,
+    passes: bool,
+    /// Requests for the page of a report.
+    pages: u32,
 }
 
 impl Script for Spy {
@@ -69,6 +73,21 @@ impl Script for Spy {
         let mut sent = self.sent.take();
         sent.push(self.clock.get());
         self.sent.set(sent);
+        if call.step == StepKind::Page {
+            self.pages += 1;
+            if self.refused.contains(&self.pages) {
+                return Reaction {
+                    status: Some(403),
+                    content: b"No.".to_vec(),
+                    passes: self.passes,
+                    problem: Some(Problem {
+                        reason: StopReason::Refused,
+                        detail: "the source refused".to_owned(),
+                    }),
+                    ..Reaction::default()
+                };
+            }
+        }
         self.script.ask(call, address)
     }
 }
@@ -79,6 +98,10 @@ struct Setup {
     settings: Settings,
     clock: Clock,
     sent: Rc<Cell<Vec<Timestamp>>>,
+    /// Requests for the page of a report that the source refuses, from 1.
+    refused: Vec<u32>,
+    /// Whether these refusals can end by themselves.
+    passes: bool,
 }
 
 impl Setup {
@@ -95,6 +118,8 @@ impl Setup {
             },
             clock: Rc::new(Cell::new("2026-12-25T12:00:00Z".parse().unwrap())),
             sent: Rc::default(),
+            refused: Vec::new(),
+            passes: true,
         }
     }
 
@@ -148,6 +173,7 @@ impl Setup {
         assert_eq!(prepared.plan.blocked, None);
         let run = records.start_run(&prepared.plan, now).unwrap();
         let practice = prepared.plan.order.practice.unwrap();
+        let script = PracticeScript::new(practice, prepared.plan.work.reports).without_delay();
         Engine {
             world: &mut TestWorld {
                 clock: self.clock.clone(),
@@ -155,7 +181,10 @@ impl Setup {
                 person,
             },
             script: &mut Spy {
-                script: PracticeScript::new(practice, prepared.plan.work.reports).without_delay(),
+                script,
+                refused: self.refused.clone(),
+                passes: self.passes,
+                pages: 0,
                 clock: self.clock.clone(),
                 sent: self.sent.clone(),
             },
@@ -236,14 +265,24 @@ fn a_problem_stops_the_run_and_what_is_saved_stays() {
             nobody(),
         );
         assert_eq!(run.state, RunState::Stopped { reason });
-        assert_eq!((run.saved, run.requests), (1, 5), "no request after it");
-        let kept = setup.folders.unexpected().join(SOURCE).join("1/answer");
-        assert!(
-            std::fs::metadata(kept).unwrap().len() > 0,
-            "the answer stays"
+        // After the first refusal, the run opens the site, searches and asks for the page one time more.
+        let (requests, refusals) = match reason {
+            StopReason::Refused => (8, 2),
+            _ => (5, 0),
+        };
+        assert_eq!(
+            (run.saved, run.requests),
+            (1, requests),
+            "no request after it"
         );
+        for stop in ["1", "1-2"].into_iter().take(refusals.max(1)) {
+            let kept = setup.folders.unexpected().join(SOURCE).join(stop);
+            assert!(
+                std::fs::metadata(kept.join("answer")).unwrap().len() > 0,
+                "each answer stays"
+            );
+        }
         let records = setup.records();
-        let refusals = usize::from(reason == StopReason::Refused);
         assert_eq!(records.refusals(SOURCE).unwrap().len(), refusals);
         assert_eq!(records.originals(SOURCE).unwrap().len(), 1);
         let last = records.log(run.id, 0).unwrap().pop().unwrap();
@@ -619,4 +658,93 @@ fn only_a_stopped_run_continues_and_it_keeps_its_number_and_its_log() {
         .collect();
     assert_eq!(log, [Event::Started, stopped, Event::Continued]);
     assert_eq!(records.runs().unwrap().len(), 1);
+}
+
+/// Returns the longest time between two requests, in milliseconds.
+fn longest_quiet(setup: &Setup) -> i128 {
+    let sent = setup.sent.take();
+    sent.windows(2)
+        .map(|pair| pair[1].duration_since(pair[0]).as_millis())
+        .max()
+        .unwrap()
+}
+
+#[test]
+fn a_refusal_waits_a_long_time_and_the_run_asks_one_time_more() {
+    let mut setup = Setup::new();
+    setup.refused = vec![2];
+    let order = setup.order(&["2025-Q1", "2025-Q2"], Practice::Good);
+    let run = setup.run(order, ALWAYS, nobody());
+    assert_eq!((&run.state, run.saved), (&RunState::Finished, 4));
+    // After the wait, the session and the search start again, and the same report comes.
+    assert_eq!(story(&setup, &run), "OSpfpROSpfSpfpf");
+    let records = setup.records();
+    assert_eq!(records.refusals(SOURCE).unwrap().len(), 1);
+    let log = records.log(run.id, 0).unwrap();
+    let refused = log
+        .iter()
+        .position(|entry| matches!(entry.event, Event::Refused { detail: Some(_) }))
+        .unwrap();
+    let wait = find_source(true, SOURCE).unwrap().pipeline.try_again;
+    assert_eq!(
+        log[refused + 1].event,
+        Event::Waited {
+            millis: u64::from(wait.from.as_millis()),
+            rest: true,
+            step: Some(0),
+        }
+    );
+    assert!(longest_quiet(&setup) >= i128::from(wait.from.as_millis()));
+}
+
+#[test]
+fn each_refusal_after_a_report_ended_has_its_wait() {
+    let mut setup = Setup::new();
+    // The second report, and the third one after the second try of the second one.
+    setup.refused = vec![2, 4];
+    let order = setup.order(&["2025-Q1", "2025-Q2"], Practice::Good);
+    let run = setup.run(order, ALWAYS, nobody());
+    assert_eq!((&run.state, run.saved), (&RunState::Finished, 4));
+    assert_eq!(story(&setup, &run), "OSpfpROSpfSpROSpfpf");
+    assert_eq!(setup.records().refusals(SOURCE).unwrap().len(), 2);
+}
+
+#[test]
+fn a_refusal_that_does_not_pass_stops_the_run_at_once() {
+    let mut setup = Setup::new();
+    setup.refused = vec![2];
+    setup.passes = false;
+    let order = setup.order(&["2025-Q1", "2025-Q2"], Practice::Good);
+    let run = setup.run(order, ALWAYS, nobody());
+    let reason = StopReason::Refused;
+    assert_eq!(run.state, RunState::Stopped { reason });
+    assert_eq!((run.saved, run.requests), (1, 5), "no request after it");
+    let wait = find_source(true, SOURCE).unwrap().pipeline.try_again;
+    assert!(longest_quiet(&setup) < i128::from(wait.from.as_millis()));
+}
+
+#[test]
+fn a_person_can_stop_the_run_during_the_wait_after_a_refusal() {
+    let mut setup = Setup::new();
+    setup.refused = vec![2];
+    let mut records = setup.records();
+    let clock = setup.clock.clone();
+    let mut seen = None;
+    let person = Box::new(move || {
+        let run = records.runs().unwrap().remove(0);
+        if let RunState::Refused { until } = run.state
+            && seen.is_none()
+        {
+            assert!(until > clock.get());
+            seen = Some(until);
+            records.tell(run.id, Command::Stop, run.started).unwrap();
+        }
+    });
+    let order = setup.order(&["2025-Q1", "2025-Q2"], Practice::Good);
+    let run = setup.run(order, ALWAYS, person);
+    let reason = StopReason::Person;
+    assert_eq!(run.state, RunState::Stopped { reason });
+    assert_eq!((run.saved, run.requests), (1, 5), "no request after it");
+    // The refusal stays in the records, so that no run starts too early.
+    assert_eq!(setup.records().refusals(SOURCE).unwrap().len(), 1);
 }

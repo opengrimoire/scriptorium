@@ -13,7 +13,8 @@ use scriptorium_protocol::{
     ReportKey, Run, RunState, Seconds, StopReason, Target, VERSION, Wait, read_line,
 };
 
-const PATIENCE: Duration = Duration::from_secs(40);
+/// Longest time of a run. The practice source waits up to 30 seconds after a refusal.
+const PATIENCE: Duration = Duration::from_secs(90);
 
 struct App {
     process: Child,

@@ -170,6 +170,11 @@ pub enum RunState {
         /// When the pause ends.
         until: Timestamp,
     },
+    /// The source refused a request. The run waits, and then it tries one time more.
+    Refused {
+        /// When the wait ends.
+        until: Timestamp,
+    },
     /// A person must look at the last report.
     Review,
     /// It stopped before its plan was complete. A person can continue it.
@@ -260,6 +265,12 @@ pub enum Event {
         /// Position of the step that comes after it. The log of an older collector does not say it.
         #[serde(default)]
         step: Option<u16>,
+    },
+    /// The source refused a request. The run does not stop: a long wait comes next, and then it tries one time more.
+    /// Only a second refusal, before any report ends, stops the run.
+    Refused {
+        /// Technical detail, if there is any.
+        detail: Option<String>,
     },
     /// A request is about to go out. It is written first, so a power cut cannot hide a request.
     Request {
