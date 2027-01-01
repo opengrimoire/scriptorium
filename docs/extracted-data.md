@@ -2,7 +2,7 @@
 
 **Proposed.** This is the form of the files that other programs read, for example Finance Grimoire. The maintainer can still change it. Where the published files are, and which project signs them, is open. These files are not published and not signed.
 
-`scriptorium-collector extract <source> [company]` writes the files. It reads only the saved originals and the records. It sends no request. The same originals and records give the same files.
+`scriptorium-collector extract <source> [company]` writes the files. It reads only the saved files and their records. It sends no request. The same saved files and records give the same result.
 
 The only source with a reader is `cnbv`.
 
@@ -16,12 +16,13 @@ Each company has one folder: `<data>/extracted/<source>/<company>/`.
 | `lines.parquet` | The lines of the sections of every report, in the order of the form |
 | `filings.json` | One entry for each report, in the order in which the reports became public |
 | `left-out.json` | Each saved file that is not in the other files, with its reason |
+| `second-reading.parquet` | The numbers that the SEC read from the annual reports of the company. Only some companies have it. |
 
-A run of the command replaces the four files of a company. A file is complete before it takes its name.
+A run of the command replaces the files of a company. A file is complete before it takes its name.
 
 ## Identity of a report
 
-The first columns of both Parquet files say which report has the row.
+The first columns of `facts.parquet` and `lines.parquet` say which report has the row.
 
 | Column | Type | Content |
 | --- | --- | --- |
@@ -105,6 +106,30 @@ Each entry of `filings.json`:
 | `check` | The result of the checks of the report, or nothing if it has none |
 
 `form` and `period` come from the report, not from the list of the source. So a report that the source lists in another quarter has its real period here.
+
+## Second reading
+
+Some companies of Mexico also send annual reports to the SEC. The SEC reads the numbers of those reports and publishes them in one file for each company. `second-reading.parquet` has these numbers, so that another program can compare them with the numbers of `facts.parquet`.
+
+| Column | Type | Content |
+| --- | --- | --- |
+| `source` | text | The source of the reading: `sec` |
+| `accession` | text | The identifier of the report at the SEC |
+| `form` | text | The kind of report, for example `20-F` or `20-F/A` |
+| `filed` | date | The day on which the SEC received the report |
+| `taxonomy` | text | The short name of the taxonomy of the tag, for example `ifrs-full` or `dei` |
+| `tag` | text | The name of the concept |
+| `unit` | text | The unit, as the SEC writes it, for example `MXN`, `USD` or `shares` |
+| `period_start` | date, optional | The first day of the period. A number of one day has none. |
+| `period_end` | date | The last day of the period, or the day of the number |
+| `value` | decimal(38, 8) | The number |
+
+Rules:
+
+- The file has every form and every taxonomy of the file of the SEC. Nothing is chosen and nothing is compared.
+- A number that several reports state has one row for each report.
+- No number is rounded. A number that does not fit in `value`, or a value that is not a number, is left out. The command says how many are left out, and why. They are not in `left-out.json`, which is only for files.
+- `sources/sec/readings.toml` names the companies. `scriptorium-collector readings-sec` gets their files. A company without a saved file of the SEC has no `second-reading.parquet`.
 
 ## Files that are left out
 

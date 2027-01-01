@@ -1,9 +1,47 @@
-//! A site on this computer for the tests, because a test never contacts a source.
+//! A site on this computer and a clock for the tests, because a test never contacts a source and never waits.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
+
+use jiff::Timestamp;
+use scriptorium_protocol::Wait;
+
+use crate::Result;
+use crate::engine::World;
+
+/// A clock that only moves when somebody waits.
+pub struct Clock {
+    pub now: Timestamp,
+    /// Each wait, in milliseconds.
+    pub waits: Vec<u64>,
+}
+
+impl Clock {
+    pub fn new() -> Self {
+        Self {
+            now: Timestamp::now(),
+            waits: Vec::new(),
+        }
+    }
+}
+
+impl World for Clock {
+    fn now(&self) -> Timestamp {
+        self.now
+    }
+
+    fn sleep(&mut self, time: Duration) {
+        self.waits.push(u64::try_from(time.as_millis()).unwrap());
+        self.now = self.now.checked_add(time).unwrap();
+    }
+
+    fn random(&mut self, wait: Wait) -> Result<u32> {
+        Ok(wait.from.as_millis())
+    }
+}
 
 /// One request, as the site heard it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

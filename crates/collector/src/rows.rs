@@ -258,6 +258,21 @@ impl Exact {
             ..self
         }
     }
+
+    /// Returns the number with its point moved to the right, or to the left if `places` is negative. Returns none if
+    /// the result is too large.
+    #[must_use]
+    pub fn shifted(self, places: i32) -> Option<Self> {
+        if self.digits == 0 {
+            return Some(Self::new(0, 0));
+        }
+        let scale = i64::from(self.scale) - i64::from(places);
+        if scale >= 0 {
+            return Some(Self::new(self.digits, u32::try_from(scale).ok()?));
+        }
+        let factor = 10_i128.checked_pow(u32::try_from(-scale).ok()?)?;
+        Some(Self::new(self.digits.checked_mul(factor)?, 0))
+    }
 }
 
 impl std::str::FromStr for Exact {

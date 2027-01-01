@@ -14,7 +14,7 @@ use parquet::file::writer::{SerializedFileWriter, SerializedRowGroupWriter};
 use parquet::schema::parser::parse_message_type;
 use scriptorium_protocol::Statement;
 
-use super::{FactRow, Filed};
+use super::{FactRow, Filed, second};
 use crate::numbers::Line;
 use crate::rows::Exact;
 use crate::{Error, Result};
@@ -68,6 +68,20 @@ const LINES: &str = "message lines {
     REQUIRED BOOLEAN heading;
     REQUIRED BOOLEAN negated;
     REQUIRED BOOLEAN total;
+}";
+
+/// The columns of a number that the SEC read from a report.
+const SECOND_READING: &str = "message second_reading {
+    REQUIRED BYTE_ARRAY source (UTF8);
+    REQUIRED BYTE_ARRAY accession (UTF8);
+    REQUIRED BYTE_ARRAY form (UTF8);
+    REQUIRED INT32 filed (DATE);
+    REQUIRED BYTE_ARRAY taxonomy (UTF8);
+    REQUIRED BYTE_ARRAY tag (UTF8);
+    REQUIRED BYTE_ARRAY unit (UTF8);
+    OPTIONAL INT32 period_start (DATE);
+    REQUIRED INT32 period_end (DATE);
+    REQUIRED FIXED_LEN_BYTE_ARRAY(16) value (DECIMAL(38,8));
 }";
 
 /// The file marks the number itself, and its own name there finds it.
@@ -126,6 +140,26 @@ pub(super) fn lines(rows: &[(&Filed, &Line)]) -> Result<Vec<u8>> {
     table.flags(lines().map(|line| line.heading));
     table.flags(lines().map(|line| line.negated));
     table.flags(lines().map(|line| line.total));
+    table.end()
+}
+
+/// Returns the file of the numbers that the SEC read.
+///
+/// # Errors
+///
+/// Fails if a number does not fit in the file without rounding.
+pub(super) fn second_reading(rows: &[second::Row<'_>]) -> Result<Vec<u8>> {
+    let mut table = Table::new(SECOND_READING)?;
+    table.texts(rows.iter().map(|_| some(crate::sec::SOURCE)));
+    table.texts(rows.iter().map(|row| some(row.accession)));
+    table.texts(rows.iter().map(|row| some(row.form)));
+    table.days(rows.iter().map(|row| Some(row.filed)))?;
+    table.texts(rows.iter().map(|row| some(row.taxonomy)));
+    table.texts(rows.iter().map(|row| some(row.tag)));
+    table.texts(rows.iter().map(|row| some(row.unit)));
+    table.days(rows.iter().map(|row| row.start))?;
+    table.days(rows.iter().map(|row| Some(row.end)))?;
+    table.values(rows.iter().map(|row| Some(row.value)))?;
     table.end()
 }
 

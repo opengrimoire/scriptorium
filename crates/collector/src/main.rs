@@ -11,6 +11,7 @@ use scriptorium_collector::folders::Folders;
 use scriptorium_collector::grimoire::Grimoire;
 use scriptorium_collector::plan::find_source;
 use scriptorium_collector::records::Records;
+use scriptorium_collector::sec::{self, readings};
 use scriptorium_collector::{Error, Result, cnbv, extract, import, serve, work};
 
 const HELP: &str = "\
@@ -21,6 +22,7 @@ Use: scriptorium-collector <command>
   import-cnbv <list.tsv> <first quarter>  Add the reports that an earlier search found.
   import-sec <folder>                     Add the reports in the lists of the SEC that are in a folder.
   names-cnbv <version>                    Get the files with the names of the lines of the reports of CNBV.
+  readings-sec                            Get the numbers that the SEC read from the reports of companies of Mexico.
   extract <source> [company]              Write the numbers of the saved reports in files for other programs. It asks no source.
   note-refusal <source> <time> <detail>   Add a refusal that happened before this program existed.
 ";
@@ -78,6 +80,29 @@ fn run(arguments: &[&str]) -> Result<()> {
                 |file| println!("{} {file}", Timestamp::now()),
             )
         }
+        ["readings-sec"] => {
+            let folders = Folders::of_person(false)?;
+            let settings = Settings::read(&folders.settings())?;
+            let definition = find_source(false, sec::SOURCE)?;
+            let list = readings::List::tracked()?;
+            let count = list.missing(&folders)?.len();
+            println!("{count} files, one request for each one");
+            readings::get(
+                &folders,
+                &settings,
+                &definition,
+                &mut RealWorld,
+                &list,
+                |reading| {
+                    println!(
+                        "{} {} (SEC number {})",
+                        Timestamp::now(),
+                        reading.id,
+                        reading.cik
+                    );
+                },
+            )
+        }
         ["extract", source] => extract(source, None),
         ["extract", source, company] => extract(source, Some(company)),
         ["note-refusal", source, time, detail] => {
@@ -100,6 +125,18 @@ fn extract(source: &str, company: Option<&str>) -> Result<()> {
             "{}: {} reports, {} numbers and texts, {} lines, {} files left out",
             summary.company, summary.filings, summary.facts, summary.lines, summary.left_out
         );
+    }
+    let list = readings::List::tracked()?;
+    for summary in extract::second::write(&folders, &list, source, company)? {
+        println!(
+            "{}: {} numbers in the second reading, {} left out",
+            summary.company,
+            summary.numbers,
+            summary.left_out.values().sum::<usize>()
+        );
+        for (reason, count) in &summary.left_out {
+            println!("  {count}: {reason}");
+        }
     }
     println!("{}", folders.extracted().join(source).display());
     Ok(())
