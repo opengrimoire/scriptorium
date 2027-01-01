@@ -109,6 +109,14 @@ fn zip(name: &str, content: &str) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+/// The variable that makes a test write the example again. Set it once after a change of the columns.
+const UPDATE: &str = "UPDATE_FIXTURES";
+
+/// The folder with an example of the files, which other programs use in their tests.
+fn example_folder() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/example/cnbv/ALFA")
+}
+
 fn filed() -> Filed {
     Filed {
         source: "cnbv".to_owned(),
@@ -213,10 +221,47 @@ fn the_files_give_back_the_numbers_and_the_lines() {
     let filed = filed();
     let facts: Vec<_> = facts.iter().map(|fact| (&filed, fact)).collect();
     let lines: Vec<_> = lines.iter().map(|line| (&filed, line)).collect();
-    let folder = tempdir().unwrap();
-    let (facts_path, lines_path) = (folder.path().join(FACTS), folder.path().join(LINES));
-    fs::write(&facts_path, table::facts(&facts).unwrap()).unwrap();
-    fs::write(&lines_path, table::lines(&lines).unwrap()).unwrap();
+    let folder = example_folder();
+    let (facts_path, lines_path) = (folder.join(FACTS), folder.join(LINES));
+    if std::env::var_os(UPDATE).is_some() {
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(&facts_path, table::facts(&facts).unwrap()).unwrap();
+        fs::write(&lines_path, table::lines(&lines).unwrap()).unwrap();
+        let (text, check) = (
+            instance_text(REPORT),
+            Check::Done {
+                passed: 3,
+                failed: 0,
+                changed: 0,
+            },
+        );
+        let original = zip(&filed.document, &text);
+        let list = [Filing {
+            source: &filed.source,
+            accession: &filed.accession,
+            form: &filed.form,
+            filed: filed.filed,
+            period: date(2026, 3, 31),
+            standard: &filed.standard,
+            documents: [Document {
+                name: &filed.document,
+                r#type: INSTANCE,
+                url: "https://example.invalid/1",
+                sha256: &sha256(text.as_bytes()),
+                size: text.len() as u64,
+            }],
+            original: Saved {
+                path: "cnbv/ALFA/2026-Q1/1.zip",
+                sha256: &sha256(&original),
+                size: original.len() as u64,
+            },
+            schema: REPORT,
+            lines_of: Some("mx-ifrs-2019-01-01"),
+            borrowed_lines: false,
+            check: Some(&check),
+        }];
+        fs::write(folder.join(FILINGS), json(&list).unwrap()).unwrap();
+    }
 
     let sections = read_report(&facts_path, &lines_path).unwrap();
     let mut titles: Vec<_> = sections

@@ -115,6 +115,12 @@ Each entry of `left-out.json` has `report`, `quarter`, `path` and `reason`. The 
 - The file changed after it was saved. Its checksum is not the one of the records.
 - The records do not say when the report became public.
 
+## Example
+
+`crates/collector/tests/example/cnbv/ALFA` has the files of one invented report. A test of the collector reads them. Another program can copy them to test how it reads this form.
+
+After a change of the columns, write the example again: `UPDATE_FIXTURES=1 cargo test -p scriptorium-collector the_files_give_back`.
+
 ## What is not here yet
 
 - The names of the lines of the taxonomy of 2014. The reports of 2016 to 2019 borrow the lines of the version of 2019.
