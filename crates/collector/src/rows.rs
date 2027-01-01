@@ -211,6 +211,30 @@ impl Exact {
         Some(self.digits_at(scale)?.checked_abs()? <= limit.digits_at(scale)?)
     }
 
+    /// Returns the number with at most a count of decimals. A half goes away from zero.
+    #[must_use]
+    pub fn rounded(self, decimals: u32) -> Self {
+        let Some(extra) = self.scale.checked_sub(decimals).filter(|extra| *extra > 0) else {
+            return self;
+        };
+        let Some(divisor) = 10_i128.checked_pow(extra) else {
+            // The number is smaller than half of the last place that stays.
+            return Self::ZERO;
+        };
+        let whole = self.digits / divisor;
+        let rest = (self.digits % divisor).unsigned_abs();
+        let up = i128::from(rest >= divisor.unsigned_abs().div_ceil(2));
+        Self::new(whole + up * self.digits.signum(), decimals)
+    }
+
+    /// Returns the digits of the number with a count of decimals, or none if it has more decimals or is too large.
+    #[must_use]
+    pub fn digits_with(self, decimals: u32) -> Option<i128> {
+        (self.scale <= decimals)
+            .then(|| self.digits_at(decimals))
+            .flatten()
+    }
+
     /// Returns the digits with more zeros at the end.
     fn digits_at(self, scale: u32) -> Option<i128> {
         self.digits
@@ -301,6 +325,25 @@ mod tests {
         }
         assert_eq!(Exact::new(714, 2).negated().to_string(), "-7.14");
         assert_eq!(Exact::new(0, 0).negated().to_string(), "0");
+    }
+
+    #[test]
+    fn a_number_loses_decimals_only_when_asked() {
+        let number = |text: &str| text.parse::<Exact>().unwrap();
+        for (text, decimals, rounded) in [
+            ("2.4429866666666666", 8, "2.44298667"),
+            ("-2.4429866666666666", 8, "-2.44298667"),
+            ("0.125", 2, "0.13"),
+            ("-0.125", 2, "-0.13"),
+            ("0.124", 2, "0.12"),
+            ("7.14", 8, "7.14"),
+            ("0.5", 0, "1"),
+            ("0.4", 0, "0"),
+        ] {
+            assert_eq!(number(text).rounded(decimals), number(rounded), "{text}");
+        }
+        assert_eq!(number("2.44298667").digits_with(8), Some(244_298_667));
+        assert_eq!(number("2.442986671").digits_with(8), None);
     }
 
     #[test]

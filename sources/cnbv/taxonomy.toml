@@ -10,6 +10,11 @@ statements = { role-210000 = "balance", role-220000 = "balance", role-310000 = "
 # Documents that companies send in the place of a report. The program keeps their files and goes on. A document names
 # its taxonomy in the address of its schema, and each key is the start of a name. Any other taxonomy stops the run.
 other_documents = { eventos-relevantes = "Evento relevante" }
+# The facts that a report has about itself: the last day of its period, and its quarter. The quarter is a number from
+# 1 to 4, and `4D` is the fourth quarter with audited numbers.
+cover = { period_end = "DateOfEndOfReportingPeriod2013", form = "NumeroDeTrimestre" }
+# The accounting standard of the numbers. The form of this taxonomy is for companies that use IFRS.
+standard = "ifrs"
 
 [[versions]]
 # A report names its version in the address of its schema.

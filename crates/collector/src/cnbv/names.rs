@@ -33,9 +33,23 @@ pub struct List {
     pub language: String,
     /// The main statements, by the last part of the role of their section.
     pub statements: HashMap<String, Statement>,
+    /// The accounting standard of the numbers.
+    pub standard: String,
+    /// The facts of a report about itself.
+    pub cover: Cover,
     /// What a document that is not a report is, by the start of the name of its taxonomy.
     other_documents: HashMap<String, String>,
     versions: Vec<Version>,
+}
+
+/// The names of the facts that a report has about itself.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cover {
+    /// The last day of the period of the report.
+    pub period_end: String,
+    /// The quarter, and whether the numbers are audited.
+    pub form: String,
 }
 
 /// A version of the taxonomy.
@@ -71,6 +85,17 @@ impl List {
     ///
     /// Fails if a file changed after it was saved.
     pub fn read(&self, folders: &Folders, schema: &str) -> Result<Option<Taxonomy>> {
+        Ok(self
+            .read_named(folders, schema)?
+            .map(|(_, taxonomy)| taxonomy))
+    }
+
+    /// Reads a taxonomy as [`List::read`] does, and also returns the version that the files are of.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a file changed after it was saved.
+    pub fn read_named(&self, folders: &Folders, schema: &str) -> Result<Option<(&str, Taxonomy)>> {
         let mut versions: Vec<&Version> = self.versions.iter().collect();
         versions.sort_by_key(|version| !schema.split('/').any(|part| part == version.id));
         for version in versions {
@@ -91,7 +116,7 @@ impl List {
                     .map_err(Error::form("the text of a file of the taxonomy"))?;
                 taxonomy.add(&text, &self.language)?;
             }
-            return Ok(Some(taxonomy));
+            return Ok(Some((version.id.as_str(), taxonomy)));
         }
         Ok(None)
     }
@@ -330,6 +355,11 @@ pub(super) mod tests {
             language: "es".to_owned(),
             statements: HashMap::new(),
             other_documents: HashMap::new(),
+            standard: "ifrs".to_owned(),
+            cover: Cover {
+                period_end: "End".to_owned(),
+                form: "Form".to_owned(),
+            },
             versions: vec![Version {
                 id: "v1".to_owned(),
                 files: files

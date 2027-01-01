@@ -10,6 +10,7 @@ pub mod config;
 pub mod definitions;
 pub mod edgar;
 pub mod engine;
+pub mod extract;
 #[cfg(test)]
 mod fake;
 pub mod files;
