@@ -562,8 +562,14 @@ mod tests {
         assert_eq!(size.usual, 3000);
         assert!(!size.may_not_fit());
         let full = plan(&records, u64::MAX).size.unwrap();
-        assert_eq!(full.room, Some(0), "the settings keep all the space");
-        assert!(full.may_not_fit());
+        // A system without a measure of its disk knows no room, so it gives no warning.
+        let measured = disk(folders.data()).is_some();
+        assert_eq!(
+            full.room,
+            measured.then_some(0),
+            "the settings keep all the space"
+        );
+        assert_eq!(full.may_not_fit(), measured);
     }
 
     #[test]
