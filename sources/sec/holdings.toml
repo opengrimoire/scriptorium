@@ -1,0 +1,36 @@
+# What funds of the United States hold of the companies of other sources.
+#
+# Each fund tells the SEC what it holds at the end of each month, with the number of shares and their value in
+# dollars (Form N-PORT). The SEC publishes all the reports of a quarter as one large file, a data set. The value of a
+# holding and its number of shares give a price of the share at the end of a month, also for a share that is not
+# traded in the United States.
+#
+# The folder of the data sets. The name of a data set has its year and its quarter.
+site = "https://www.sec.gov/files/dera/data/form-n-port-data-sets/"
+
+# The first quarter with a data set.
+first = "2019-Q4"
+
+# The largest data set that is accepted, and the longest time for one. The largest one until 2026 has about 460 MB.
+largest_megabytes = 1000
+longest_seconds = 1800
+
+# A holding is kept if its ISIN starts with one of these, and if its kind is one of these. The funds name the kinds:
+# EC is a common share and EP is a preferred one.
+countries = ["MX"]
+kinds = ["EC", "EP"]
+
+# `id` is the company in the list of its source, and `isin` has its most traded share. A share that changed its ISIN
+# has the old one too.
+share = [
+  { source = "cnbv", id = "WALMEX", isin = ["MX01WA000038"] },
+  { source = "cnbv", id = "AMX", isin = ["MX01AM050019", "MXP001691213"] },
+  { source = "cnbv", id = "FEMSA", isin = ["MXP320321310"] },
+  { source = "cnbv", id = "KOF", isin = ["MX01KO000002"] },
+  { source = "cnbv", id = "BIMBO", isin = ["MXP495211262"] },
+  { source = "cnbv", id = "KIMBER", isin = ["MXP606941179"] },
+  { source = "cnbv", id = "ASUR", isin = ["MXP001661018"] },
+  { source = "cnbv", id = "GMEXICO", isin = ["MXP370841019"] },
+  { source = "cnbv", id = "CEMEX", isin = ["MXP225611567"] },
+  { source = "cnbv", id = "GRUMA", isin = ["MXP4948K1056"] },
+]

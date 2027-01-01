@@ -3,7 +3,7 @@
 //! One call is one request: it follows no redirect, uses no proxy, keeps no connection for later and never sends
 //! anything again. It can only ask its own site.
 
-use std::io::Read;
+use std::io::{self, Read, Write};
 use std::time::Duration;
 
 use scriptorium_protocol::StopReason;
@@ -20,8 +20,10 @@ use crate::{Error, Result};
 const LONGEST: Duration = Duration::from_secs(180);
 /// Longest time to reach the site.
 const LONGEST_CONNECTION: Duration = Duration::from_secs(30);
-/// Largest answer.
+/// Largest answer that is held in memory.
 const LARGEST: u64 = 100_000_000;
+/// Size of the pieces of a large file.
+const PIECE: usize = 64 * 1024;
 /// Status of an answer that has what the request wanted.
 const GOOD: u16 = 200;
 /// Statuses of a site that does not want the request.
@@ -135,33 +137,83 @@ impl Client {
     /// The answer has a problem if its status is not the usual one. The content that arrived is always there.
     #[must_use]
     pub fn ask(&self, address: &str, form: Option<&Fields>) -> Reaction {
-        if !address
-            .strip_prefix(&self.origin)
-            .is_some_and(|rest| rest.starts_with('/'))
-        {
-            return Reaction {
-                problem: Some(Problem {
-                    reason: StopReason::Unexpected,
-                    detail: "the address is of another site, so nothing was sent".to_owned(),
-                }),
-                ..Reaction::default()
-            };
+        if let Some(reaction) = self.other_site(address) {
+            return reaction;
         }
         let answer = match form {
             Some(form) => self.agent.post(address).send_form(form.iter()),
             None => self.agent.get(address).call(),
         };
         match answer {
-            Ok(answer) => receive(answer),
+            Ok(answer) => receive(answer, None),
             Err(error) => Reaction {
                 problem: Some(broken(&error)),
                 ..Reaction::default()
             },
         }
     }
+
+    /// Sends one question for a large file. A good answer goes to `file` in pieces, and the reaction has no content.
+    ///
+    /// `largest` is the largest file in bytes, and `longest` is the longest time for the request with its answer.
+    /// The pieces that arrive before a problem stay in `file`.
+    #[must_use]
+    pub fn fetch(
+        &self,
+        address: &str,
+        file: &mut dyn Write,
+        largest: u64,
+        longest: Duration,
+    ) -> Reaction {
+        if let Some(reaction) = self.other_site(address) {
+            return reaction;
+        }
+        let answer = self
+            .agent
+            .get(address)
+            .config()
+            .timeout_global(Some(longest))
+            .build()
+            .call();
+        match answer {
+            Ok(answer) => receive(answer, Some((file, largest))),
+            Err(error) => Reaction {
+                problem: Some(broken(&error)),
+                ..Reaction::default()
+            },
+        }
+    }
+
+    /// Returns the reaction to an address of another site, to which nothing is sent.
+    fn other_site(&self, address: &str) -> Option<Reaction> {
+        let is_ours = address
+            .strip_prefix(&self.origin)
+            .is_some_and(|rest| rest.starts_with('/'));
+        (!is_ours).then(|| Reaction {
+            problem: Some(Problem {
+                reason: StopReason::Unexpected,
+                detail: "the address is of another site, so nothing was sent".to_owned(),
+            }),
+            ..Reaction::default()
+        })
+    }
 }
 
-fn receive(answer: ureq::http::Response<ureq::Body>) -> Reaction {
+/// How the content of an answer ended.
+enum End {
+    Whole,
+    /// The connection ended first.
+    Cut(io::Error),
+    TooLarge,
+    /// The file did not take a piece.
+    NotWritten(io::Error),
+}
+
+/// Reads an answer. The content of a good answer goes to the file, if there is one, and to the reaction if not.
+fn receive(
+    answer: ureq::http::Response<ureq::Body>,
+    file: Option<(&mut dyn Write, u64)>,
+) -> Reaction {
     let status = answer.status().as_u16();
     let headers = answer
         .headers()
@@ -171,12 +223,16 @@ fn receive(answer: ureq::http::Response<ureq::Body>) -> Reaction {
         .collect();
     let asked = answer.headers().get(ASKED_WAIT).map(asked_seconds);
     let mut content = Vec::new();
+    let body = answer.into_body().into_reader();
     // What arrives before a cut stays, because it cost a request.
-    let end = answer
-        .into_body()
-        .into_reader()
-        .take(LARGEST + 1)
-        .read_to_end(&mut content);
+    let end = match file {
+        Some((file, largest)) if status == GOOD => pour(body, file, largest),
+        _ => match body.take(LARGEST + 1).read_to_end(&mut content) {
+            Err(error) => End::Cut(error),
+            Ok(_) if content.len() as u64 > LARGEST => End::TooLarge,
+            Ok(_) => End::Whole,
+        },
+    };
     let problem = if REFUSALS.contains(&status) {
         let wait = match asked {
             Some(Some(seconds)) => format!(" and the site asks for a wait of {seconds} seconds"),
@@ -186,15 +242,19 @@ fn receive(answer: ureq::http::Response<ureq::Body>) -> Reaction {
         Some((StopReason::Refused, format!("the status is {status}{wait}")))
     } else if status != GOOD {
         Some((StopReason::Unexpected, format!("the status is {status}")))
-    } else if let Err(error) = end {
-        Some((
-            StopReason::Connection,
-            format!("the answer is not complete: {error}"),
-        ))
-    } else if content.len() as u64 > LARGEST {
-        Some((StopReason::Unexpected, "the answer is too large".to_owned()))
     } else {
-        None
+        match end {
+            End::Whole => None,
+            End::Cut(error) => Some((
+                StopReason::Connection,
+                format!("the answer is not complete: {error}"),
+            )),
+            End::TooLarge => Some((StopReason::Unexpected, "the answer is too large".to_owned())),
+            End::NotWritten(error) => Some((
+                StopReason::Disk,
+                format!("the answer could not be written: {error}"),
+            )),
+        }
     };
     Reaction {
         status: Some(status),
@@ -207,6 +267,27 @@ fn receive(answer: ureq::http::Response<ureq::Body>) -> Reaction {
         later: asked.flatten(),
         problem: problem.map(|(reason, detail)| Problem { reason, detail }),
         other: None,
+    }
+}
+
+/// Moves the content of an answer to a file in pieces, and stops after the largest size.
+fn pour(mut body: impl Read, file: &mut dyn Write, largest: u64) -> End {
+    let mut piece = vec![0; PIECE];
+    let mut size = 0_u64;
+    loop {
+        let read = match body.read(&mut piece) {
+            Ok(0) => return End::Whole,
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return End::Cut(error),
+        };
+        size += read as u64;
+        if size > largest {
+            return End::TooLarge;
+        }
+        if let Err(error) = file.write_all(&piece[..read]) {
+            return End::NotWritten(error);
+        }
     }
 }
 

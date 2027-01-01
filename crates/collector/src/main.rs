@@ -11,7 +11,7 @@ use scriptorium_collector::folders::Folders;
 use scriptorium_collector::grimoire::Grimoire;
 use scriptorium_collector::plan::find_source;
 use scriptorium_collector::records::Records;
-use scriptorium_collector::sec::{self, readings};
+use scriptorium_collector::sec::{self, holdings, readings};
 use scriptorium_collector::{Error, Result, cnbv, extract, import, serve, work};
 
 const HELP: &str = "\
@@ -23,6 +23,7 @@ Use: scriptorium-collector <command>
   import-sec <folder>                     Add the reports in the lists of the SEC that are in a folder.
   names-cnbv <version>                    Get the files with the names of the lines of the reports of CNBV.
   readings-sec                            Get the numbers that the SEC read from the reports of companies of Mexico.
+  holdings-sec <quarter>...               Get what funds hold of the shares of companies of Mexico, as told to the SEC. A quarter is like 2026-Q3.
   extract <source> [company]              Write the numbers of the saved reports in files for other programs. It asks no source.
   note-refusal <source> <time> <detail>   Add a refusal that happened before this program existed.
 ";
@@ -103,6 +104,39 @@ fn run(arguments: &[&str]) -> Result<()> {
                 },
             )
         }
+        ["holdings-sec", quarters @ ..] if !quarters.is_empty() => {
+            let folders = Folders::of_person(false)?;
+            let settings = Settings::read(&folders.settings())?;
+            let definition = find_source(false, sec::SOURCE)?;
+            let list = holdings::List::tracked()?;
+            let quarters = quarters
+                .iter()
+                .map(|quarter| quarter.parse().map_err(Error::form("a quarter")))
+                .collect::<Result<Vec<_>>>()?;
+            let sets = list.data_sets(&quarters)?;
+            let count = list.missing(&folders, &sets)?.len();
+            println!(
+                "{count} files, one request for each one. Each file can have up to {} MB",
+                list.largest_megabytes()
+            );
+            holdings::get(
+                &folders,
+                &settings,
+                &definition,
+                &mut RealWorld,
+                &list,
+                &sets,
+                |set, cut| {
+                    println!(
+                        "{} {}: {} holdings kept, {} lines not read",
+                        Timestamp::now(),
+                        set.name(),
+                        cut.rows,
+                        cut.unread_lines
+                    );
+                },
+            )
+        }
         ["extract", source] => extract(source, None),
         ["extract", source, company] => extract(source, Some(company)),
         ["note-refusal", source, time, detail] => {
@@ -132,6 +166,26 @@ fn extract(source: &str, company: Option<&str>) -> Result<()> {
             "{}: {} numbers in the second reading, {} left out",
             summary.company,
             summary.numbers,
+            summary.left_out.values().sum::<usize>()
+        );
+        for (reason, count) in &summary.left_out {
+            println!("  {count}: {reason}");
+        }
+    }
+    let list = holdings::List::tracked()?;
+    for (set, cut) in list.cut_missing(&folders)? {
+        println!(
+            "{}: {} holdings kept, {} lines not read",
+            set.name(),
+            cut.rows,
+            cut.unread_lines
+        );
+    }
+    for summary in extract::funds::write(&folders, &list, source, company)? {
+        println!(
+            "{}: {} holdings of funds, {} left out",
+            summary.company,
+            summary.holdings,
             summary.left_out.values().sum::<usize>()
         );
         for (reason, count) in &summary.left_out {

@@ -3,7 +3,7 @@
 //! A person starts a visit with a command. The same lock, waits, rests and pause as for the reports apply, because it
 //! is one source. A visit never sends a request again.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -12,10 +12,10 @@ use scriptorium_protocol::{Seconds, StopReason};
 use crate::config::Settings;
 use crate::definitions::Definition;
 use crate::engine::{Reaction, World};
-use crate::files::write_new;
+use crate::files::{Part, write_new};
 use crate::folders::Folders;
 use crate::http::Client;
-use crate::plan::{is_full, left_to_wait, since_rest};
+use crate::plan::{lacks_room, left_to_wait, since_rest};
 use crate::records::Records;
 use crate::{Error, Result};
 
@@ -31,6 +31,15 @@ pub struct Visit<'a, W> {
     pub records: &'a mut Records,
     /// The source, with its waits.
     pub definition: &'a Definition,
+}
+
+/// The limits of one large file.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Largest file, in bytes.
+    pub largest: u64,
+    /// Longest time for the request with its answer.
+    pub longest: Duration,
 }
 
 /// Takes the lock of a source, records the runs that ended without a word, and follows a visit.
@@ -91,14 +100,44 @@ impl<W: World> Visit<'_, W> {
     ///
     /// Fails if the disk is full, before the request, or if the records cannot be used.
     pub(crate) fn ask(&mut self, client: &Client, address: &str) -> Result<Reaction> {
+        let (reaction, ()) = self.send(0, || Ok((client.ask(address, None), ())))?;
+        Ok(reaction)
+    }
+
+    /// Does the same as [`Self::ask`] for a large file, which goes to the disk in pieces. Returns the part of the
+    /// file, which gets the name `target` when the caller finishes it.
+    ///
+    /// # Errors
+    ///
+    /// Fails before the request if the disk has no room for the largest file, or if `target` exists.
+    pub(crate) fn fetch(
+        &mut self,
+        client: &Client,
+        address: &str,
+        target: &Path,
+        limits: Limits,
+    ) -> Result<(Reaction, Part)> {
+        self.send(limits.largest, || {
+            let mut part = Part::new(target)?;
+            let reaction = client.fetch(address, part.file(), limits.largest, limits.longest);
+            Ok((reaction, part))
+        })
+    }
+
+    /// Waits, checks that the disk has room for some bytes, and records the pace around one request.
+    fn send<T>(
+        &mut self,
+        room: u64,
+        request: impl FnOnce() -> Result<(Reaction, T)>,
+    ) -> Result<(Reaction, T)> {
         let source = self.definition.id;
         let since = self.wait()?;
-        if is_full(self.folders, self.settings) {
+        if lacks_room(self.folders, self.settings, room) {
             return Err(Error::NotFound("enough free space".to_owned()));
         }
         self.records
             .note_pace(source, self.world.now(), since + 1)?;
-        let reaction = client.ask(address, None);
+        let (reaction, other) = request()?;
         // The next wait counts from the answer.
         self.records
             .note_pace(source, self.world.now(), since + 1)?;
@@ -108,7 +147,7 @@ impl<W: World> Visit<'_, W> {
             self.records
                 .add_refusal(source, self.world.now(), &problem.detail)?;
         }
-        Ok(reaction)
+        Ok((reaction, other))
     }
 
     /// Keeps an answer that is not the expected file, and returns the error that ends the visit.

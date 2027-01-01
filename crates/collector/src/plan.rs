@@ -257,7 +257,13 @@ fn blocked(
 /// Tells whether the disk has less free space than the settings keep.
 #[must_use]
 pub fn is_full(folders: &Folders, settings: &Settings) -> bool {
-    disk(folders.data()).is_some_and(|disk| disk.free < settings.keep_free())
+    lacks_room(folders, settings, 0)
+}
+
+/// Tells whether the disk has no room for some more bytes above the space that stays free.
+#[must_use]
+pub fn lacks_room(folders: &Folders, settings: &Settings, bytes: u64) -> bool {
+    disk(folders.data()).is_some_and(|disk| disk.free < settings.keep_free().saturating_add(bytes))
 }
 
 /// Puts the reports that one search finds together. The newest year goes first, because the first tries should give
