@@ -142,9 +142,9 @@ Each entry of `left-out.json` has `report`, `quarter`, `path` and `reason`. The 
 
 ## Example
 
-`crates/collector/tests/example/cnbv/ALFA` has the files of one invented report. A test of the collector reads them. Another program can copy them to test how it reads this form.
+`crates/collector/tests/example/cnbv/ALFA` has the files of one invented report and of one invented second reading. Tests of the collector read them. Another program can copy them to test how it reads this form.
 
-After a change of the columns, write the example again: `UPDATE_FIXTURES=1 cargo test -p scriptorium-collector the_files_give_back`.
+After a change of the columns, write the example again: `UPDATE_FIXTURES=1 cargo test -p scriptorium-collector the_file`. The two tests that write it have names that start this way.
 
 ## What is not here yet
 

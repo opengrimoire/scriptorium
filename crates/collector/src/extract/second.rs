@@ -170,11 +170,13 @@ fn exact(text: &str) -> Option<Exact> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::Path;
 
     use jiff::Timestamp;
     use tempfile::tempdir;
 
     use super::*;
+    use crate::extract::tests::{UPDATE, example_folder};
     use crate::rows;
     use crate::sec::readings::Reading;
 
@@ -247,23 +249,26 @@ mod tests {
             "period_end",
             "value",
         ];
-        let found = rows::read(&path, &names, |row| {
-            let start = row.optional_date("period_start")?;
-            Ok([
-                row.text("source")?,
-                row.text("accession")?,
-                row.text("form")?,
-                row.date("filed")?.to_string(),
-                row.text("taxonomy")?,
-                row.text("tag")?,
-                row.text("unit")?,
-                start.map_or_else(|| "none".to_owned(), |day| day.to_string()),
-                row.date("period_end")?.to_string(),
-                row.optional_decimal("value")?.unwrap().to_string(),
-            ]
-            .join(" "))
-        })
-        .unwrap();
+        let read = |path: &Path| {
+            rows::read(path, &names, |row| {
+                let start = row.optional_date("period_start")?;
+                Ok([
+                    row.text("source")?,
+                    row.text("accession")?,
+                    row.text("form")?,
+                    row.date("filed")?.to_string(),
+                    row.text("taxonomy")?,
+                    row.text("tag")?,
+                    row.text("unit")?,
+                    start.map_or_else(|| "none".to_owned(), |day| day.to_string()),
+                    row.date("period_end")?.to_string(),
+                    row.optional_decimal("value")?.unwrap().to_string(),
+                ]
+                .join(" "))
+            })
+            .unwrap()
+        };
+        let found = read(&path);
         assert_eq!(
             found,
             [
@@ -277,6 +282,11 @@ mod tests {
         );
 
         let first = fs::read(&path).unwrap();
+        let example = example_folder().join(SECOND_READING);
+        if std::env::var_os(UPDATE).is_some() {
+            fs::write(&example, &first).unwrap();
+        }
+        assert_eq!(read(&example), found, "the example for other programs");
         write(&folders, &list, "cnbv", Some("ALFA")).unwrap();
         assert_eq!(fs::read(&path).unwrap(), first, "the same bytes");
         assert!(
