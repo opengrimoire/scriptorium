@@ -3,6 +3,7 @@
 //! The page has no interface for programs, so the script sends the same forms as the page. Each answer must be what
 //! the next step needs. Anything else stops the run before another request.
 
+pub(crate) mod extract;
 pub mod names;
 pub mod report;
 

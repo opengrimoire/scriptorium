@@ -11,7 +11,7 @@ use scriptorium_collector::folders::Folders;
 use scriptorium_collector::grimoire::Grimoire;
 use scriptorium_collector::plan::find_source;
 use scriptorium_collector::records::Records;
-use scriptorium_collector::{Error, Result, cnbv, import, serve, work};
+use scriptorium_collector::{Error, Result, cnbv, extract, import, serve, work};
 
 const HELP: &str = "\
 Use: scriptorium-collector <command>
@@ -21,6 +21,7 @@ Use: scriptorium-collector <command>
   import-cnbv <list.tsv> <first quarter>  Add the reports that an earlier search found.
   import-sec <folder>                     Add the reports in the lists of the SEC that are in a folder.
   names-cnbv <version>                    Get the files with the names of the lines of the reports of CNBV.
+  extract <source> [company]              Write the numbers of the saved reports in files for other programs. It asks no source.
   note-refusal <source> <time> <detail>   Add a refusal that happened before this program existed.
 ";
 
@@ -77,6 +78,8 @@ fn run(arguments: &[&str]) -> Result<()> {
                 |file| println!("{} {file}", Timestamp::now()),
             )
         }
+        ["extract", source] => extract(source, None),
+        ["extract", source, company] => extract(source, Some(company)),
         ["note-refusal", source, time, detail] => {
             let time = time.parse().map_err(Error::form("the time"))?;
             import::refusal(&mut records()?, source, time, detail)
@@ -86,4 +89,18 @@ fn run(arguments: &[&str]) -> Result<()> {
             Err(Error::NotFound("the command".to_owned()))
         }
     }
+}
+
+/// Writes the files of the numbers of a source, and says what the folder of each company has.
+fn extract(source: &str, company: Option<&str>) -> Result<()> {
+    let folders = Folders::of_person(false)?;
+    let records = Records::open(&folders.records())?;
+    for summary in extract::write(&folders, &records, source, company)? {
+        println!(
+            "{}: {} reports, {} numbers and texts, {} lines, {} files left out",
+            summary.company, summary.filings, summary.facts, summary.lines, summary.left_out
+        );
+    }
+    println!("{}", folders.extracted().join(source).display());
+    Ok(())
 }

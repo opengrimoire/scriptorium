@@ -344,6 +344,7 @@ mod tests {
                 start: None,
                 end: date(2026, 6, 30),
             },
+            id: None,
             value: Some(value.to_owned()),
             decimals: Some(-3),
         }
@@ -353,6 +354,8 @@ mod tests {
         Instance {
             schema: String::new(),
             company: "ALFA".to_owned(),
+            file: String::new(),
+            spaces: BTreeMap::new(),
             facts: vec![
                 raw("Debt", "full:CoinAxis=full:OldMember", "0"),
                 raw(

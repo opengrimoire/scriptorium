@@ -29,6 +29,7 @@ fn fact(tag: &str, value: &str) -> RawFact {
             end: date(2026, 3, 31),
             start: is_range.then(|| date(2026, 1, 1)),
         },
+        id: None,
         value: Some(value.to_owned()),
         decimals: Some(-3),
     }

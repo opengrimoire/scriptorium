@@ -60,6 +60,7 @@ Scriptorium does that work once, in the open:
 - Scriptorium gives checked data, and each grimoire gives it meaning. For example, financial ratios stay in Finance Grimoire.
 - Each item on the map has one state: missing, downloaded, read, checked or published. Expected items show their date.
 - Each file has a record: source, address, date, version of the script and checksum.
+- Other programs read the numbers of the saved reports from files with one form for all sources. [docs/extracted-data.md](docs/extracted-data.md) has this form.
 - A comparison can use a small random sample. The app never sends a report by itself.
 - Build only the sources of finance now. Move the United States pipeline out of Finance Grimoire only after the design works with Mexico.
 - `ureq` sends the requests, because it is small and blocking, and one run sends one request at a time. `rustls` with the root certificates of Mozilla checks the server. `zip` and `roxmltree` read the files of a source. All of them are established, and a source never adds its own library.
@@ -148,6 +149,7 @@ The collector also has commands of its own:
 - `scriptorium-collector import-sec <folder>` reads the lists of the SEC that the maintainer already has, with one folder for each SEC number, as in `~/.local/share/scriptorium/lists/sec/`. It needs the companies of Finance Grimoire. `sources/sec/lists.toml` has the corrections of these lists.
 - `scriptorium-collector names-cnbv <version>` gets the public files with the names and the order of the lines of the reports of CNBV, one request for each file, with the waits of CNBV. It never asks for a file that is here. It does not start in the pause after a refusal.
 - `scriptorium-collector note-refusal <source> <time> <detail>` records a refusal that happened outside the program.
+- `scriptorium-collector extract <source> [company]` writes the numbers and the lines of the saved reports in `extracted/<source>/<company>/` of the data folder, for other programs. It reads only the saved files and the records, and sends no request. A file that is not a report is in `left-out.json` with its reason.
 
 The data is in `~/.local/share/scriptorium/` and the configuration in `~/.config/scriptorium/`. `SCRIPTORIUM_DATA` and `SCRIPTORIUM_CONFIG` replace them. The setting `finance_grimoire` in `collector.toml` is the folder with the data of the United States, and the collector only reads it.
 

@@ -44,6 +44,26 @@ pub fn write_new<E: From<Error>>(
     Ok(sync_folders(folder)?)
 }
 
+/// Writes a file that the program can make again, and replaces an older one. The content goes to a second name first,
+/// so a file with the final name is always complete.
+///
+/// # Errors
+///
+/// Fails if the file cannot be written.
+pub fn write_again(path: &Path, content: &[u8]) -> Result<()> {
+    let folder = path
+        .parent()
+        .ok_or_else(|| Error::NotFound(format!("the folder of {}", path.display())))?;
+    fs::create_dir_all(folder).map_err(Error::at(folder))?;
+    let (part, mut file) = new_part(path)?;
+    file.write_all(content)
+        .and_then(|()| file.sync_all())
+        .map_err(Error::at(&part))?;
+    drop(file);
+    fs::rename(&part, path).map_err(Error::at(path))?;
+    sync_folders(folder)
+}
+
 /// Makes a file for a half written content. An older one can still be there after a power cut, and it stays.
 fn new_part(path: &Path) -> Result<(PathBuf, File)> {
     let mut number = 1_u32;

@@ -8,6 +8,7 @@ use super::names::List;
 use crate::Result;
 use crate::folders::Folders;
 use crate::report::{Zeros, sections};
+use crate::taxonomy::Part;
 use crate::xbrl::Instance;
 
 /// Reads the sections of a report.
@@ -23,11 +24,16 @@ pub fn read(folders: &Folders, content: &[u8]) -> Result<Vec<(Section, Table)>> 
     let taxonomy = list.read(folders, &instance.schema)?.unwrap_or_default();
     // The form of CNBV fills all its parts with zeros.
     sections(&instance, &taxonomy, Zeros::OfTheForm, |part| {
-        (
-            without_number(&part.title).to_owned(),
-            statement(&list.statements, &part.role),
-        )
+        describe(&list, part)
     })
+}
+
+/// Returns the title of a section without the number of the form, and its statement.
+pub(crate) fn describe(list: &List, part: &Part) -> (String, Option<Statement>) {
+    (
+        without_number(&part.title).to_owned(),
+        statement(&list.statements, &part.role),
+    )
 }
 
 /// Finds the statement of a section by the end of its address, for example `/ifrs/ias_1_2017-03-09_role-210000`.

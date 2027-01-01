@@ -2,7 +2,7 @@
 //!
 //! The file comes from outside, so its size and its elements have limits.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Read};
 
 use jiff::civil::Date;
@@ -32,6 +32,10 @@ pub struct Instance {
     pub schema: String,
     /// Name of the company in the file.
     pub company: String,
+    /// Name of the file inside the ZIP. It is empty if the text came alone.
+    pub file: String,
+    /// Address of each taxonomy, by the prefix that the file gives it.
+    pub spaces: BTreeMap<String, String>,
     /// The facts, in the order of the file.
     pub facts: Vec<RawFact>,
 }
@@ -51,6 +55,8 @@ pub struct RawFact {
     pub period: Period,
     /// The value, or none if the file says that there is nothing.
     pub value: Option<String>,
+    /// Its own name in the file, which finds it there again.
+    pub id: Option<String>,
     /// Decimals that the company says are exact.
     pub decimals: Option<i32>,
 }
@@ -62,7 +68,20 @@ impl Instance {
     ///
     /// Fails if the ZIP has another content, or if the instance is damaged.
     pub fn from_zip(content: &[u8]) -> Result<Self> {
-        Self::read(&text(&only_file(content, LARGEST)?)?)
+        let (file, inside) = unpack(content)?;
+        Self::from_file(file, &inside)
+    }
+
+    /// Reads the bytes of an instance that has a name.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it is not a correct instance.
+    pub fn from_file(file: String, content: &[u8]) -> Result<Self> {
+        Ok(Self {
+            file,
+            ..Self::read(&text(content)?)?
+        })
     }
 
     /// Reads an instance.
@@ -104,6 +123,7 @@ impl Instance {
             }
         }
         let mut facts = Vec::new();
+        let mut spaces = BTreeMap::new();
         for node in root.children().filter(Node::is_element) {
             let Some(id) = node.attribute("contextRef") else {
                 continue;
@@ -121,12 +141,15 @@ impl Instance {
                 None => None,
             };
             let is_empty = matches!(node.attribute((SCHEMA, "nil")), Some("true" | "1"));
+            let (prefix, space) = taxonomy(node)?;
+            spaces.entry(prefix.clone()).or_insert(space);
             facts.push(RawFact {
-                namespace: prefix(node)?,
+                namespace: prefix,
                 tag: node.tag_name().name().to_owned(),
                 dimensions: context.dimensions.clone(),
                 unit,
                 period: context.period,
+                id: node.attribute("id").map(str::to_owned),
                 value: (!is_empty).then(|| words(node)),
                 // `INF` says that all are exact.
                 decimals: node
@@ -134,9 +157,19 @@ impl Instance {
                     .and_then(|text| text.parse().ok()),
             });
         }
+        // A section can have a line of a taxonomy that no fact uses.
+        for declared in root.namespaces() {
+            if let Some(prefix) = declared.name() {
+                spaces
+                    .entry(prefix.to_owned())
+                    .or_insert_with(|| declared.uri().to_owned());
+            }
+        }
         Ok(Self {
             schema,
             company: company.ok_or_else(|| wrong("it has no context"))?,
+            file: String::new(),
+            spaces,
             facts,
         })
     }
@@ -258,16 +291,25 @@ fn words(node: Node<'_, '_>) -> String {
         .to_owned()
 }
 
-fn prefix(node: Node<'_, '_>) -> Result<String> {
+/// Returns the prefix of the taxonomy of a fact, and the address of that taxonomy.
+fn taxonomy(node: Node<'_, '_>) -> Result<(String, String)> {
     node.tag_name()
         .namespace()
-        .and_then(|space| node.lookup_prefix(space))
-        .map(str::to_owned)
+        .and_then(|space| Some((node.lookup_prefix(space)?.to_owned(), space.to_owned())))
         .ok_or_else(|| wrong("a fact has no taxonomy"))
 }
 
-/// Returns the only file of a ZIP. The real size counts, not the one that the ZIP says.
-fn only_file(content: &[u8], largest: u64) -> Result<Vec<u8>> {
+/// Returns the name and the content of the instance of a ZIP.
+///
+/// # Errors
+///
+/// Fails if the ZIP has another content, or if its file is too large.
+pub fn unpack(content: &[u8]) -> Result<(String, Vec<u8>)> {
+    only_file(content, LARGEST)
+}
+
+/// Returns the name and the content of the only file of a ZIP. The real size counts, not the one that the ZIP says.
+fn only_file(content: &[u8], largest: u64) -> Result<(String, Vec<u8>)> {
     let mut archive = ZipArchive::new(Cursor::new(content)).map_err(Error::form("a ZIP"))?;
     if archive.len() != 1 {
         return Err(Error::form("a ZIP")(format!(
@@ -290,7 +332,7 @@ fn only_file(content: &[u8], largest: u64) -> Result<Vec<u8>> {
     if inside.len() as u64 > largest {
         return Err(Error::form("a ZIP")("its file is too large"));
     }
-    Ok(inside)
+    Ok((name, inside))
 }
 
 /// Turns the bytes of a file into text, with the encoding that its first line says.

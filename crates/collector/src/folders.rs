@@ -86,6 +86,12 @@ impl Folders {
         self.data.join("unexpected")
     }
 
+    /// The numbers of the saved reports, in files that other programs read. They can always be made again.
+    #[must_use]
+    pub fn extracted(&self) -> PathBuf {
+        self.data.join("extracted")
+    }
+
     /// Files of taxonomies, which give the numbers of a report their names.
     #[must_use]
     pub fn taxonomies(&self) -> PathBuf {

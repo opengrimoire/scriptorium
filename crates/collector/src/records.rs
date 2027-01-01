@@ -2,7 +2,7 @@
 //!
 //! A write returns only when it is on the disk, so a power cut cannot hide a request that went out.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -374,6 +374,19 @@ impl Records {
                 rank: row.get(6)?,
             })
         })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Returns when each report of a source became public. A report that is another document is here too.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the records cannot be read.
+    pub fn received(&self, source: &str) -> Result<HashMap<String, String>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT report, received FROM listings WHERE source = ?1")?;
+        let rows = statement.query_map([source], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
