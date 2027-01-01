@@ -64,6 +64,14 @@ pub enum Error {
     /// Another run uses the source.
     #[error("another run uses the source {0}")]
     Busy(String),
+    /// The source refused a request a short time ago.
+    #[error("the source {name} refused a request, so nothing is asked before {until}")]
+    Paused {
+        /// The source.
+        name: String,
+        /// When the pause ends.
+        until: jiff::Timestamp,
+    },
 }
 
 impl Error {

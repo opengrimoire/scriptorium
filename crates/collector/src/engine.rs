@@ -102,6 +102,8 @@ pub struct Reaction {
     /// Tells whether a refusal can end by itself, so that one later try has sense. A site that asks for a login or
     /// for a test for people does not change its answer.
     pub passes: bool,
+    /// The seconds that the source asks us to wait before the next request, if the answer says it.
+    pub later: Option<u64>,
     /// What the source calls the document, if it is not a report that the script gets. The run goes on without it.
     pub other: Option<String>,
 }
@@ -175,7 +177,12 @@ impl World for RealWorld {
 enum Halt {
     /// The source refused a request, and the refusal can end by itself. The run tries one time more after a long
     /// wait, if it did not already.
-    Refused(Problem),
+    Refused {
+        /// What the source answered.
+        problem: Problem,
+        /// The wait that the source asked for, in milliseconds.
+        asked: Option<u64>,
+    },
     /// The run stops, and the records say why.
     Stop(Problem),
     /// The document is not a report, so the run goes on with the next one.
@@ -188,7 +195,9 @@ impl From<Error> for Halt {
     fn from(error: Error) -> Self {
         let reason = match error {
             Error::File { .. } | Error::Records(_) => StopReason::Disk,
-            Error::Form { .. } | Error::NotFound(_) | Error::Busy(_) => StopReason::Unexpected,
+            Error::Form { .. } | Error::NotFound(_) | Error::Busy(_) | Error::Paused { .. } => {
+                StopReason::Unexpected
+            }
         };
         Self::Stop(Problem {
             reason,
@@ -239,7 +248,7 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
     pub fn work(mut self) -> Result<()> {
         let (state, event) = match self.follow() {
             Ok(()) => (RunState::Finished, Event::Finished),
-            Err(Halt::Stop(problem) | Halt::Refused(problem)) => (
+            Err(Halt::Stop(problem) | Halt::Refused { problem, .. }) => (
                 RunState::Stopped {
                     reason: problem.reason,
                 },
@@ -272,8 +281,8 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
                     match ended {
                         Ok(()) => break true,
                         Err(Halt::Skip) => break false,
-                        Err(Halt::Refused(problem)) if !self.memory.tried_again => {
-                            self.try_later(&problem, &job.target)?;
+                        Err(Halt::Refused { problem, asked }) if !self.memory.tried_again => {
+                            self.try_later(&problem, asked, &job.target)?;
                         }
                         Err(halt) => return Err(halt),
                     }
@@ -291,13 +300,13 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
 
     /// Waits a long time after a refusal that can end by itself, and records both. The run then asks again for the
     /// report that it was on, from its first step. It does this one time: a refusal that comes before a report ends
-    /// stops the run.
-    fn try_later(&mut self, problem: &Problem, target: &Target) -> Step<()> {
-        let millis = u64::from(
-            self.world
-                .random(self.prepared.definition.pipeline.try_again)?,
-        );
-        let step = self.first_of_session();
+    /// stops the run. The wait is never shorter than the one that the source asked for.
+    fn try_later(&mut self, problem: &Problem, asked: Option<u64>, target: &Target) -> Step<()> {
+        let chosen = self
+            .world
+            .random(self.prepared.definition.pipeline.try_again)?;
+        let millis = u64::from(chosen).max(asked.unwrap_or_default());
+        let step = self.first_after_pause();
         self.records.note_refusal(
             self.run,
             self.world.now(),
@@ -314,14 +323,13 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
         Ok(())
     }
 
-    /// The first step of a session, which comes after a pause that ends the session.
-    fn first_of_session(&self) -> Option<u16> {
-        self.prepared
-            .definition
-            .pipeline
-            .steps
-            .iter()
-            .position(|step| step.each == Each::Session)
+    /// The step that comes after a pause that ends the session: the first one of a session, or the first one of a
+    /// report if the source has no session.
+    fn first_after_pause(&self) -> Option<u16> {
+        let steps = &self.prepared.definition.pipeline.steps;
+        [Each::Session, Each::Report]
+            .into_iter()
+            .find_map(|each| steps.iter().position(|step| step.each == each))
             .and_then(|step| u16::try_from(step).ok())
     }
 
@@ -349,7 +357,7 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
             let since = since_rest(pipeline, self.pace()?, self.world.now());
             if pipeline.rests_before(since, next) {
                 // The rest ends the session, so its first step comes next.
-                self.rest(self.first_of_session(), None)?;
+                self.rest(self.first_after_pause(), None)?;
             }
             if !self.memory.is_open {
                 self.steps(Each::Session, group, None)?;
@@ -513,9 +521,13 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
         }
         if let Some(problem) = reaction.problem.take() {
             let problem = self.keep(problem, &address, &reaction);
+            let asked = reaction.later.map(|seconds| seconds.saturating_mul(1000));
+            let longest = u64::from(definition.pipeline.try_again.to.as_millis());
+            // A source that asks for more than our longest wait gets no try from the run.
+            let can_wait = asked.is_none_or(|millis| millis <= longest);
             return Err(
-                if reaction.passes && problem.reason == StopReason::Refused {
-                    Halt::Refused(problem)
+                if reaction.passes && can_wait && problem.reason == StopReason::Refused {
+                    Halt::Refused { problem, asked }
                 } else {
                     Halt::Stop(problem)
                 },

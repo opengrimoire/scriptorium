@@ -60,6 +60,8 @@ struct Spy {
     sent: Rc<Cell<Vec<Timestamp>>>,
     refused: Vec<u32>,
     passes: bool,
+    /// The seconds of wait that a refusal asks for.
+    later: Option<u64>,
     /// Requests for the page of a report.
     pages: u32,
 }
@@ -80,6 +82,7 @@ impl Script for Spy {
                     status: Some(403),
                     content: b"No.".to_vec(),
                     passes: self.passes,
+                    later: self.later,
                     problem: Some(Problem {
                         reason: StopReason::Refused,
                         detail: "the source refused".to_owned(),
@@ -102,6 +105,8 @@ struct Setup {
     refused: Vec<u32>,
     /// Whether these refusals can end by themselves.
     passes: bool,
+    /// The seconds of wait that a refusal asks for.
+    later: Option<u64>,
 }
 
 impl Setup {
@@ -120,6 +125,7 @@ impl Setup {
             sent: Rc::default(),
             refused: Vec::new(),
             passes: true,
+            later: None,
         }
     }
 
@@ -184,6 +190,7 @@ impl Setup {
                 script,
                 refused: self.refused.clone(),
                 passes: self.passes,
+                later: self.later,
                 pages: 0,
                 clock: self.clock.clone(),
                 sent: self.sent.clone(),
@@ -720,6 +727,34 @@ fn a_refusal_that_does_not_pass_stops_the_run_at_once() {
     assert_eq!(run.state, RunState::Stopped { reason });
     assert_eq!((run.saved, run.requests), (1, 5), "no request after it");
     let wait = find_source(true, SOURCE).unwrap().pipeline.try_again;
+    assert!(longest_quiet(&setup) < i128::from(wait.from.as_millis()));
+}
+
+#[test]
+fn the_wait_after_a_refusal_is_not_shorter_than_the_one_that_the_source_asks_for() {
+    let wait = find_source(true, SOURCE).unwrap().pipeline.try_again;
+    let asked = u64::from(wait.to.as_millis()) / 1000;
+    assert!(asked > u64::from(wait.from.as_millis()) / 1000);
+    let mut setup = Setup::new();
+    setup.refused = vec![2];
+    setup.later = Some(asked);
+    let order = setup.order(&["2025-Q1", "2025-Q2"], Practice::Good);
+    let run = setup.run(order, ALWAYS, nobody());
+    assert_eq!((&run.state, run.saved), (&RunState::Finished, 4));
+    assert!(longest_quiet(&setup) >= i128::from(wait.to.as_millis()));
+}
+
+#[test]
+fn a_refusal_that_asks_for_more_than_the_longest_wait_stops_the_run_at_once() {
+    let wait = find_source(true, SOURCE).unwrap().pipeline.try_again;
+    let mut setup = Setup::new();
+    setup.refused = vec![2];
+    setup.later = Some(u64::from(wait.to.as_millis()) / 1000 + 1);
+    let order = setup.order(&["2025-Q1", "2025-Q2"], Practice::Good);
+    let run = setup.run(order, ALWAYS, nobody());
+    let reason = StopReason::Refused;
+    assert_eq!(run.state, RunState::Stopped { reason });
+    assert_eq!((run.saved, run.requests), (1, 5), "no request after it");
     assert!(longest_quiet(&setup) < i128::from(wait.from.as_millis()));
 }
 

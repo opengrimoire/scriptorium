@@ -142,7 +142,7 @@ pub fn failure(error: &Error) -> Failure {
         kind: match error {
             Error::NotFound(_) => FailureKind::NotFound,
             Error::Form { .. } => FailureKind::Damaged,
-            Error::Busy(_) => FailureKind::Blocked,
+            Error::Busy(_) | Error::Paused { .. } => FailureKind::Blocked,
             Error::File { .. } | Error::Records(_) => FailureKind::Internal,
         },
         detail: error.to_string(),
