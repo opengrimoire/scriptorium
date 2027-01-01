@@ -11,7 +11,7 @@ use gpui::{
 };
 use scriptorium_protocol::{
     Ask, Check, Company, FailureKind, PlacedFinding, Reply, Report, ReportKey, ReportState, Row,
-    Section, Sections, Statement, Table, Value,
+    Rule, Section, Sections, Statement, Table, Value,
 };
 
 use crate::assets::Icon;
@@ -86,6 +86,8 @@ struct Mark {
     column: usize,
     /// What it does not agree with.
     words: SharedString,
+    /// Whether the other number is in an earlier report, which is a change and not a failure.
+    changed: bool,
 }
 
 /// What is visible of a report. It changes as a whole, so that numbers never appear with the name of another quarter.
@@ -642,11 +644,20 @@ impl ReportView {
         let shown;
         let mut lines: Vec<(SharedString, bool)> = Vec::new();
         match &report.check {
-            Some(Check::Done { passed, failed }) => {
-                shown = language.checks(*passed, *failed);
+            Some(Check::Done {
+                passed,
+                failed,
+                changed,
+            }) => {
+                shown = language.checks(*passed, *failed, *changed);
                 name = &shown;
                 if *failed == 0 {
-                    lines.push((texts.agrees_with_itself.into(), false));
+                    let words = if *changed == 0 {
+                        texts.agrees_with_itself
+                    } else {
+                        texts.changed_since
+                    };
+                    lines.push((words.into(), false));
                 }
                 for placed in self.findings().iter().take(FINDINGS) {
                     let finding = &placed.finding;
@@ -662,7 +673,7 @@ impl ReportView {
                     lines.push((self.words(placed, cx), false));
                 }
                 let listed = self.findings().len().min(FINDINGS);
-                let more = usize::try_from(*failed)
+                let more = usize::try_from(failed.saturating_add(*changed))
                     .unwrap_or(usize::MAX)
                     .saturating_sub(listed);
                 if more > 0 && listed > 0 {
@@ -700,6 +711,7 @@ impl ReportView {
                 row: cell.row,
                 column: cell.column,
                 words: words.clone(),
+                changed: placed.finding.rule == Rule::Earlier,
             }));
         }
         marks
@@ -1014,13 +1026,19 @@ fn table_row(
                     value.text.clone()
                 };
                 let mut lines = vec![(exact.into(), true), (value_tag.clone(), false)];
-                let of_value = marks
+                let of_value: Vec<&Mark> = marks
                     .iter()
-                    .filter(|mark| (mark.row, mark.column) == (index, column));
-                lines.extend(of_value.map(|mark| (mark.words.clone(), false)));
-                let disagrees = lines.len() > 2;
+                    .filter(|mark| (mark.row, mark.column) == (index, column))
+                    .collect();
+                lines.extend(of_value.iter().map(|mark| (mark.words.clone(), false)));
+                let disagrees = of_value.iter().any(|mark| !mark.changed);
+                // A change is usual, so it has a quiet line and not the color of a problem.
+                let changed = !disagrees && !of_value.is_empty();
                 place
                     .when(disagrees, |place| place.text_color(colors.caution))
+                    .when(changed, |place| {
+                        place.underline().text_decoration_color(colors.text_3)
+                    })
                     .child(div().truncate().child(shown(value, scale)))
                     .tooltip(move |_, cx| tooltip_with_lines(lines.clone(), cx))
                     .tooltip_show_delay(TOOLTIP_DELAY)

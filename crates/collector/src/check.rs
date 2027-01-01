@@ -285,11 +285,13 @@ struct Earlier<'a> {
 struct Tally {
     passed: u32,
     failed: u32,
+    changed: u32,
     findings: Vec<Finding>,
 }
 
 impl Tally {
-    /// Counts one comparison. One that is not possible does not count.
+    /// Counts one comparison. One that is not possible does not count. A difference with an earlier report is a
+    /// change, and any other one is a failure.
     fn compare(&mut self, rule: Rule, key: &Key, stated: Amount, expected: Option<Amount>) {
         self.compare_with(rule, key, stated, expected, None);
     }
@@ -316,7 +318,11 @@ impl Tally {
     }
 
     fn fail(&mut self, finding: Finding) {
-        self.failed += 1;
+        if finding.rule == Rule::Earlier {
+            self.changed += 1;
+        } else {
+            self.failed += 1;
+        }
         if self.findings.len() < MOST_FINDINGS {
             self.findings.push(finding);
         }
@@ -348,6 +354,7 @@ fn compare(rules: &Rules, numbers: &Numbers, earlier: &[Earlier<'_>]) -> Tally {
             }
         }
     }
+    // The earlier reports come last, so the list of findings has the failures first.
     for (key, amount) in &numbers.amounts {
         let known = earlier.iter().find_map(|other| {
             other
@@ -450,6 +457,7 @@ pub fn renew(
                     let check = Check::Done {
                         passed: tally.passed,
                         failed: tally.failed,
+                        changed: tally.changed,
                     };
                     (check, tally.findings)
                 }

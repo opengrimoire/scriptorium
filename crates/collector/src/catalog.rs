@@ -161,6 +161,7 @@ fn report(listing: Listing, original: Option<Original>, check: Option<Check>) ->
                 Some(Check::Done {
                     failed: 0,
                     passed: 1..,
+                    ..
                 }) => ReportState::Checked,
                 Some(Check::Done { .. }) => ReportState::Read,
             }

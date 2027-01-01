@@ -692,7 +692,11 @@ fn describe(
         ),
         Event::Checked { check } => match check {
             Check::Unread { reason } => (texts.unread.to_owned(), Some(sentence(reason))),
-            Check::Done { passed, failed } => (language.checks(*passed, *failed), None),
+            Check::Done {
+                passed,
+                failed,
+                changed,
+            } => (language.checks(*passed, *failed, *changed), None),
         },
         Event::Skipped { kind } => (texts.skipped.to_owned(), Some(kind.clone())),
         Event::ReviewAsked => (texts.review_asked.to_owned(), None),

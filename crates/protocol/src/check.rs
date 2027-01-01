@@ -17,8 +17,11 @@ pub enum Check {
     Done {
         /// Comparisons that agree.
         passed: u32,
-        /// Comparisons that do not agree.
+        /// Comparisons inside the report that do not agree.
         failed: u32,
+        /// Numbers that an earlier report of the company states with another value. A company can state a past
+        /// period again, so this is not a failure.
+        changed: u32,
     },
 }
 
@@ -36,7 +39,7 @@ pub enum Rule {
     Sum,
     /// A balance at the start of a period and its change must give the balance at the end.
     Change,
-    /// An earlier report of the company must have the same number.
+    /// An earlier report of the company has the same number. A difference is a change, not a failure.
     Earlier,
 }
 

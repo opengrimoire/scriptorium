@@ -203,6 +203,7 @@ fn the_newest_earlier_report_decides() {
     );
     assert_eq!(other.findings[0].earlier.as_deref(), Some("newer"));
     assert_eq!(other.findings[0].rule, Rule::Earlier);
+    assert_eq!((other.failed, other.changed), (0, 1));
 }
 
 #[test]

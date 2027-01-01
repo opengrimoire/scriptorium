@@ -497,6 +497,7 @@ mod tests {
             check: Check::Done {
                 passed: 3,
                 failed: 1,
+                changed: 0,
             },
         };
         let wait = Event::Waited {

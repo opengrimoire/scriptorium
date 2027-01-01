@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Catalog, Command, Entry, Order, Plan, Run, RunId, Sections, SourceId, Table, Text};
 
 /// Version of the messages. Both programs must have the same one.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 
 /// Word at the start of the greeting. The app skips lines before it, because the shell of a server can print its own.
 pub const GREETING: &str = "scriptorium-collector";

@@ -23,7 +23,7 @@ use crate::{Error, Result};
 const BUSY: Duration = Duration::from_secs(10);
 
 /// The changes of the form of the records, in order. An old file gets the ones that it does not have.
-const FORMS: [&str; 3] = ["
+const FORMS: [&str; 4] = ["
 CREATE TABLE listings (
     source TEXT NOT NULL,
     report TEXT NOT NULL,
@@ -122,6 +122,13 @@ CREATE TABLE checks (
     findings TEXT NOT NULL,
     PRIMARY KEY (source, report)
 ) STRICT;
+", "
+-- A number that an earlier report states with another value has its own count. In the older forms it counted as a
+-- failure, and the logs of that time have no failure of another kind. The results are made again from the files.
+UPDATE entries
+SET event = json_set(event, '$.check.changed', json_extract(event, '$.check.failed'), '$.check.failed', 0)
+WHERE json_extract(event, '$.event') = 'checked' AND json_extract(event, '$.check.result') = 'done';
+DELETE FROM checks;
 "];
 
 /// A report that a source listed.
@@ -1072,6 +1079,53 @@ impl Records {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_log_counts_the_changes_since_earlier_reports_apart() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("records.db");
+        let old = Connection::open(&path).unwrap();
+        for form in &FORMS[..3] {
+            old.execute_batch(form).unwrap();
+        }
+        old.pragma_update(None, "user_version", 3).unwrap();
+        old.execute_batch(
+            r#"INSERT INTO runs (id, source, plan, started, state) VALUES (1, 'cnbv', '{}', '', '{}');
+            INSERT INTO entries (run, number, at, event) VALUES
+                (1, 1, '2026-12-28T19:00:00Z', '{"event":"checked","check":{"result":"done","passed":260,"failed":8}}'),
+                (1, 2, '2026-12-28T19:00:01Z', '{"event":"checked","check":{"result":"unread","reason":"a"}}'),
+                (1, 3, '2026-12-28T19:00:02Z', '{"event":"finished"}');
+            INSERT INTO checks (source, report, at, basis, result, findings)
+                VALUES ('cnbv', '1', '', '', '{"result":"done","passed":260,"failed":8}', '[]');"#,
+        )
+        .unwrap();
+        drop(old);
+
+        let records = Records::open(&path).unwrap();
+        let events: Vec<Event> = records
+            .log(1, 0)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.event)
+            .collect();
+        let check = Check::Done {
+            passed: 260,
+            failed: 0,
+            changed: 8,
+        };
+        let reason = "a".to_owned();
+        assert_eq!(
+            events,
+            [
+                Event::Checked { check },
+                Event::Checked {
+                    check: Check::Unread { reason }
+                },
+                Event::Finished,
+            ]
+        );
+        assert!(records.checks("cnbv").unwrap().is_empty());
+    }
 
     #[test]
     fn an_old_file_keeps_its_content() {

@@ -518,7 +518,7 @@ fn checked(setup: &Setup, company: &str) -> Vec<(String, u32, u32)> {
         .filter_map(|entry| match (entry.event, entry.target) {
             (
                 Event::Checked {
-                    check: Check::Done { passed, failed },
+                    check: Check::Done { passed, failed, .. },
                 },
                 Some(target),
             ) if target.company == company => Some((target.quarter.to_string(), passed, failed)),
@@ -543,7 +543,7 @@ fn a_run_checks_each_report_and_goes_on_when_one_fails() {
             found("2024-Q4", 5, 0)
         ]
     );
-    // At the end, all are compared. The report after the mistake has the right number, so it does not agree either.
+    // At the end, all are compared. The report after the mistake has the right number, which is a change.
     let results: Vec<_> = setup
         .records()
         .checks(SOURCE)
@@ -552,13 +552,20 @@ fn a_run_checks_each_report_and_goes_on_when_one_fails() {
         .filter(|checked| checked.report.starts_with("ALFA"))
         .map(|checked| (checked.report, checked.check))
         .collect();
-    let done = |report: &str, passed, failed| (report.to_owned(), Check::Done { passed, failed });
+    let done = |report: &str, passed, failed, changed| {
+        let check = Check::Done {
+            passed,
+            failed,
+            changed,
+        };
+        (report.to_owned(), check)
+    };
     assert_eq!(
         results,
         [
-            done("ALFA-2024-Q4", 5, 0),
-            done("ALFA-2025-Q1", 8, 1),
-            done("ALFA-2025-Q2", 8, 1)
+            done("ALFA-2024-Q4", 5, 0, 0),
+            done("ALFA-2025-Q1", 8, 1, 0),
+            done("ALFA-2025-Q2", 8, 0, 1)
         ]
     );
     // The tables show where the mistake is.
@@ -593,7 +600,8 @@ fn an_earlier_report_that_arrives_later_changes_the_result() {
         later.check,
         Check::Done {
             passed: 8,
-            failed: 1
+            failed: 0,
+            changed: 1,
         }
     );
     assert_eq!(later.findings[0].tag, "Liabilities");

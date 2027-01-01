@@ -136,14 +136,19 @@ impl Language {
         format!("{} {}", group(count), words[usize::from(count != 1)])
     }
 
-    /// What the checks of a report gave, such as `Does not agree: 2 of 68`.
-    pub fn checks(self, passed: u32, failed: u32) -> String {
+    /// What the checks of a report gave, such as `Does not agree: 2 of 68` or `Checked (66), 2 changes`. A change is
+    /// a number that an earlier report states with another value.
+    pub fn checks(self, passed: u32, failed: u32, changed: u32) -> String {
         let texts = self.texts();
-        if failed == 0 {
-            return format!("{} ({passed})", texts.checked);
+        if failed > 0 {
+            let all = u64::from(passed) + u64::from(failed) + u64::from(changed);
+            return format!("{}: {failed} {} {}", texts.disagrees, texts.of, group(all));
         }
-        let all = u64::from(passed) + u64::from(failed);
-        format!("{}: {failed} {} {}", texts.disagrees, texts.of, group(all))
+        let checked = format!("{} ({})", texts.checked, group(u64::from(passed)));
+        if changed == 0 {
+            return checked;
+        }
+        format!("{checked}, {}", self.count(u64::from(changed), &CHANGES))
     }
 
     /// How many are left, such as `3 left`.
@@ -187,6 +192,10 @@ pub const COMPANIES: Noun = Noun {
 pub const FILES: Noun = Noun {
     en: ["file", "files"],
     es: ["archivo", "archivos"],
+};
+pub const CHANGES: Noun = Noun {
+    en: ["change", "changes"],
+    es: ["cambio", "cambios"],
 };
 pub const MONTHS: Noun = Noun {
     en: ["month", "months"],
@@ -303,6 +312,7 @@ texts! {
     disagrees: "Does not agree", "No coincide";
     disagrees_help: "Some of its numbers do not agree with others. The file is as the source has it.", "Algunos de sus números no coinciden con otros. El archivo está como lo tiene la fuente.";
     agrees_with_itself: "Its numbers agree with each other and with the earlier reports here. No second source confirms them.", "Sus números coinciden entre sí y con los reportes anteriores que hay aquí. Ninguna segunda fuente los confirma.";
+    changed_since: "Its numbers agree with each other. Some have another value in an earlier report, which is usual when a company states a past period again.", "Sus números coinciden entre sí. Algunos tienen otro valor en un reporte anterior, lo que es usual cuando una empresa vuelve a presentar un periodo pasado.";
     unread: "Its numbers could not be read", "No se pudieron leer sus números";
     not_a_number: "Not a number", "No es un número";
     also_stated: "Also stated as", "También aparece como";
@@ -605,8 +615,10 @@ mod tests {
         );
         finding.rule = Rule::Number;
         assert_eq!(texts.finding(&finding, None), "Not a number");
-        assert_eq!(Language::En.checks(66, 2), "Does not agree: 2 of 68");
-        assert_eq!(Language::Es.checks(68, 0), "Revisado (68)");
+        assert_eq!(Language::En.checks(66, 2, 4), "Does not agree: 2 of 72");
+        assert_eq!(Language::En.checks(1066, 0, 1), "Checked (1,066), 1 change");
+        assert_eq!(Language::Es.checks(66, 0, 2), "Revisado (66), 2 cambios");
+        assert_eq!(Language::Es.checks(68, 0, 0), "Revisado (68)");
     }
 
     #[test]
