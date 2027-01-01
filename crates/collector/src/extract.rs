@@ -5,6 +5,7 @@
 //! that Finance Grimoire reads. Nothing here asks a source: all comes from the originals and the records, and the
 //! files can always be made again.
 
+pub mod funds;
 pub mod second;
 mod table;
 #[cfg(test)]

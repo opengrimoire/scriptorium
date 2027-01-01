@@ -14,7 +14,7 @@ use parquet::file::writer::{SerializedFileWriter, SerializedRowGroupWriter};
 use parquet::schema::parser::parse_message_type;
 use scriptorium_protocol::Statement;
 
-use super::{FactRow, Filed, second};
+use super::{FactRow, Filed, funds, second};
 use crate::numbers::Line;
 use crate::rows::Exact;
 use crate::{Error, Result};
@@ -82,6 +82,30 @@ const SECOND_READING: &str = "message second_reading {
     OPTIONAL INT32 period_start (DATE);
     REQUIRED INT32 period_end (DATE);
     REQUIRED FIXED_LEN_BYTE_ARRAY(16) value (DECIMAL(38,8));
+}";
+
+/// The columns of what one fund held of a share on one day. The numbers are texts, as the fund wrote them.
+const FUND_HOLDINGS: &str = "message fund_holdings {
+    REQUIRED BYTE_ARRAY source (UTF8);
+    REQUIRED BYTE_ARRAY data_set (UTF8);
+    REQUIRED BYTE_ARRAY accession (UTF8);
+    OPTIONAL BYTE_ARRAY form (UTF8);
+    REQUIRED INT32 filed (DATE);
+    REQUIRED INT32 reported (DATE);
+    REQUIRED BYTE_ARRAY holding (UTF8);
+    REQUIRED BYTE_ARRAY isin (UTF8);
+    OPTIONAL BYTE_ARRAY issuer (UTF8);
+    OPTIONAL BYTE_ARRAY title (UTF8);
+    REQUIRED BYTE_ARRAY kind (UTF8);
+    OPTIONAL BYTE_ARRAY balance (UTF8);
+    OPTIONAL BYTE_ARRAY unit (UTF8);
+    OPTIONAL BYTE_ARRAY currency (UTF8);
+    OPTIONAL BYTE_ARRAY value (UTF8);
+    OPTIONAL BYTE_ARRAY exchange_rate (UTF8);
+    OPTIONAL BYTE_ARRAY fund (UTF8);
+    OPTIONAL BYTE_ARRAY series (UTF8);
+    OPTIONAL BYTE_ARRAY registrant (UTF8);
+    OPTIONAL BYTE_ARRAY registrant_cik (UTF8);
 }";
 
 /// The file marks the number itself, and its own name there finds it.
@@ -160,6 +184,41 @@ pub(super) fn second_reading(rows: &[second::Row<'_>]) -> Result<Vec<u8>> {
     table.days(rows.iter().map(|row| row.start))?;
     table.days(rows.iter().map(|row| Some(row.end)))?;
     table.values(rows.iter().map(|row| Some(row.value)))?;
+    table.end()
+}
+
+/// Returns the file of what funds held of the shares of a company.
+///
+/// # Errors
+///
+/// Fails if a day does not fit in the file.
+pub(super) fn fund_holdings(rows: &[funds::Row<'_>]) -> Result<Vec<u8>> {
+    // An empty text of the data set says that the fund gave nothing.
+    let given = |text: for<'a, 'b> fn(&'a funds::Row<'b>) -> &'a str| {
+        rows.iter()
+            .map(move |row| Some(text(row)).filter(|text| !text.is_empty()))
+    };
+    let mut table = Table::new(FUND_HOLDINGS)?;
+    table.texts(rows.iter().map(|_| some(crate::sec::SOURCE)));
+    table.texts(rows.iter().map(|row| some(&row.data_set)));
+    table.texts(rows.iter().map(|row| some(row.accession)));
+    table.texts(given(|row| row.form));
+    table.days(rows.iter().map(|row| Some(row.filed)))?;
+    table.days(rows.iter().map(|row| Some(row.reported)))?;
+    table.texts(rows.iter().map(|row| some(row.holding)));
+    table.texts(rows.iter().map(|row| some(row.isin)));
+    table.texts(given(|row| row.issuer));
+    table.texts(given(|row| row.title));
+    table.texts(rows.iter().map(|row| some(row.kind)));
+    table.texts(given(|row| row.balance));
+    table.texts(given(|row| row.unit));
+    table.texts(given(|row| row.currency));
+    table.texts(given(|row| row.value));
+    table.texts(given(|row| row.exchange_rate));
+    table.texts(given(|row| row.fund));
+    table.texts(given(|row| row.series));
+    table.texts(given(|row| row.registrant));
+    table.texts(given(|row| row.registrant_cik));
     table.end()
 }
 

@@ -3,6 +3,8 @@
 //! EDGAR gives its files to programs, and asks for a name and a limited speed. The script only asks for what the
 //! lists and the pages of EDGAR name.
 
+pub(crate) mod data_set;
+pub mod holdings;
 pub mod readings;
 pub mod report;
 
