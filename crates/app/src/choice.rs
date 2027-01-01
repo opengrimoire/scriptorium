@@ -1,5 +1,6 @@
 //! Quarters that the person chose: their reports, and the plan to get the missing ones.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
@@ -21,14 +22,16 @@ use crate::steps::{Spot, Ways, heading};
 use crate::store::Store;
 use crate::theme::{ROOT, theme, u};
 use crate::ui::{
-    Button, CLOSE_SPACE, CONTROL, Look, ROW, TOOLTIP_DELAY, TextStyles, in_the_middle, open_page,
-    tooltip,
+    Button, CLOSE_SPACE, CONTROL, Look, ROW, TOOLTIP_DELAY, TextStyles, icon, in_the_middle,
+    open_page, tooltip,
 };
 
 /// Width of the plan.
 const PLAN: f32 = 368.0;
 /// Without this width, only the plan is visible.
 const WIDE: f32 = 760.0;
+/// Width of the mark of a report that the run would get.
+const MARK: f32 = 16.0;
 /// Width of a quarter.
 const QUARTER: f32 = 72.0;
 /// Width of the name of a state.
@@ -85,7 +88,7 @@ fn lines(catalog: &Catalog, choice: &Choice) -> Vec<Line> {
             };
             let mut lines: Vec<_> = company
                 .reports_of(target.quarter)
-                .map(|report| line(CellState::Report(report.state), Some(report.clone())))
+                .map(|report| line(report.cell(), Some(report.clone())))
                 .collect();
             if lines.is_empty() {
                 lines.push(line(state, None));
@@ -107,7 +110,7 @@ pub struct ChoiceView {
     list: UniformListScrollHandle,
     /// The place of a plan that is longer than the window.
     plan_scroll: ScrollHandle,
-    _changes: [Subscription; 2],
+    _changes: [Subscription; 3],
 }
 
 impl EventEmitter<PlanEvent> for ChoiceView {}
@@ -148,6 +151,8 @@ impl ChoiceView {
         let changes = [
             cx.observe(&store, |this, _, cx| this.read_catalog(cx)),
             cx.subscribe(&plan, |_, _, event: &PlanEvent, cx| cx.emit(*event)),
+            // The list marks what the plan gets.
+            cx.observe(&plan, |_, _, cx| cx.notify()),
         ];
         Self {
             store,
@@ -369,6 +374,10 @@ impl ChoiceView {
 
     fn reports(&self, cx: &App) -> impl IntoElement + use<> {
         let lines = self.lines.clone();
+        let plan = self.plan.read(cx);
+        // Without a plan, there is nothing to mark.
+        let marks: Option<Rc<HashSet<String>>> =
+            (!plan.is_empty()).then(|| Rc::new(plan.reports().iter().cloned().collect()));
         div()
             .relative()
             .flex_1()
@@ -379,7 +388,9 @@ impl ChoiceView {
             .child(
                 uniform_list("choice-list", lines.len(), move |range, _, cx| {
                     range
-                        .filter_map(|index| Some(row(index, lines.get(index)?, cx)))
+                        .filter_map(|index| {
+                            Some(row(index, lines.get(index)?, marks.as_deref(), cx))
+                        })
                         .collect::<Vec<_>>()
                 })
                 .size_full()
@@ -390,15 +401,23 @@ impl ChoiceView {
     }
 }
 
-fn row(index: usize, line: &Line, cx: &App) -> impl IntoElement + use<> {
+fn row(
+    index: usize,
+    line: &Line,
+    marks: Option<&HashSet<String>>,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let colors = theme(cx);
     let texts = texts(cx);
     let report = line.report.as_ref();
     let day = report.map(|report| report.sent).or(line.expected);
-    let name = report
+    let name: SharedString = report
         .and_then(|report| report.form.clone().or_else(|| report.title.clone()))
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into();
     let address = report.and_then(|report| report.address.clone());
+    let is_wanted =
+        report.is_some_and(|report| marks.is_some_and(|marks| marks.contains(&report.id)));
     div()
         .id(("chosen", index))
         .role(Role::ListItem)
@@ -409,6 +428,18 @@ fn row(index: usize, line: &Line, cx: &App) -> impl IntoElement + use<> {
         .h(u(ROW))
         .body()
         .numbers()
+        .children(marks.map(|_| {
+            div()
+                .id(("to-download", index))
+                .w(u(MARK))
+                .flex_none()
+                .when(is_wanted, |mark| {
+                    let meaning = texts.to_download;
+                    mark.child(icon(Icon::File).text_color(colors.accent))
+                        .tooltip(move |_, cx| tooltip(meaning, cx))
+                        .tooltip_show_delay(TOOLTIP_DELAY)
+                })
+        }))
         .child(sample(line.state, colors))
         .child(
             div()
@@ -432,11 +463,17 @@ fn row(index: usize, line: &Line, cx: &App) -> impl IntoElement + use<> {
         )
         .child(
             div()
+                .id(("title", index))
                 .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_color(colors.text_2)
-                .child(SharedString::from(name)),
+                .child(name.clone())
+                .when(!name.is_empty(), |title| {
+                    title
+                        .tooltip(move |_, cx| tooltip(name.clone(), cx))
+                        .tooltip_show_delay(TOOLTIP_DELAY)
+                }),
         )
         .child(
             div()

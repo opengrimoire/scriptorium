@@ -176,6 +176,46 @@ pub struct Exact {
 }
 
 impl Exact {
+    /// The number zero.
+    pub const ZERO: Self = Self {
+        digits: 0,
+        scale: 0,
+    };
+
+    /// Returns half of the last place of a number with some exact decimals. Negative ones are places before the point.
+    #[must_use]
+    pub fn half_unit(decimals: i32) -> Option<Self> {
+        match u32::try_from(decimals) {
+            Ok(decimals) => Some(Self::new(5, decimals.checked_add(1)?)),
+            Err(_) => Some(Self::new(
+                10_i128.checked_pow(decimals.unsigned_abs())? / 2,
+                0,
+            )),
+        }
+    }
+
+    /// Adds two numbers, or gives none if the result is too large.
+    #[must_use]
+    pub fn plus(self, other: Self) -> Option<Self> {
+        let scale = self.scale.max(other.scale);
+        let sum = self
+            .digits_at(scale)?
+            .checked_add(other.digits_at(scale)?)?;
+        Some(Self::new(sum, scale))
+    }
+
+    /// Tells whether a number without its sign is at most another one, or gives none if they are too large.
+    #[must_use]
+    pub fn is_within(self, limit: Self) -> Option<bool> {
+        let scale = self.scale.max(limit.scale);
+        Some(self.digits_at(scale)?.checked_abs()? <= limit.digits_at(scale)?)
+    }
+
+    /// Returns the digits with more zeros at the end.
+    fn digits_at(self, scale: u32) -> Option<i128> {
+        self.digits
+            .checked_mul(10_i128.checked_pow(scale - self.scale)?)
+    }
     /// Makes a number without zeros at its end.
     #[must_use]
     pub fn new(mut digits: i128, mut scale: u32) -> Self {
@@ -261,5 +301,20 @@ mod tests {
         }
         assert_eq!(Exact::new(714, 2).negated().to_string(), "-7.14");
         assert_eq!(Exact::new(0, 0).negated().to_string(), "0");
+    }
+
+    #[test]
+    fn numbers_add_and_compare_without_rounding() {
+        let number = |text: &str| text.parse::<Exact>().unwrap();
+        assert_eq!(number("0.1").plus(number("0.2")), Some(number("0.3")));
+        assert_eq!(number("1000").plus(number("-0.05")), Some(number("999.95")));
+        assert_eq!(Exact::new(i128::MAX, 0).plus(number("1")), None);
+        assert_eq!(Exact::new(i128::MAX, 0).plus(number("0.1")), None);
+        assert_eq!(Exact::half_unit(-3), Some(number("500")));
+        assert_eq!(Exact::half_unit(0), Some(number("0.5")));
+        assert_eq!(Exact::half_unit(2), Some(number("0.005")));
+        assert_eq!(Exact::half_unit(-60), None);
+        assert_eq!(number("-500").is_within(number("500")), Some(true));
+        assert_eq!(number("500.01").is_within(number("500")), Some(false));
     }
 }

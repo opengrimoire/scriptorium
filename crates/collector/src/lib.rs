@@ -4,6 +4,7 @@
 //! records, so a run lives longer than the connection that started it.
 
 pub mod catalog;
+pub mod check;
 pub mod cnbv;
 pub mod config;
 pub mod definitions;
@@ -27,6 +28,7 @@ mod rows;
 pub mod sec;
 pub mod serve;
 pub mod taxonomy;
+pub mod text;
 pub mod work;
 pub mod xbrl;
 
@@ -62,6 +64,14 @@ pub enum Error {
     /// Another run uses the source.
     #[error("another run uses the source {0}")]
     Busy(String),
+    /// The source refused a request a short time ago.
+    #[error("the source {name} refused a request, so nothing is asked before {until}")]
+    Paused {
+        /// The source.
+        name: String,
+        /// When the pause ends.
+        until: jiff::Timestamp,
+    },
 }
 
 impl Error {

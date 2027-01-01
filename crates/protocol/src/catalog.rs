@@ -6,7 +6,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::{Localized, Pipeline, Quarter};
+use crate::{Check, Localized, Pipeline, Quarter};
 
 /// Name of a source, for example `cnbv`.
 pub type SourceId = String;
@@ -116,7 +116,7 @@ impl Company {
     #[must_use]
     pub fn state(&self, quarter: Quarter) -> Option<CellState> {
         if let Some(report) = self.reports_of(quarter).next() {
-            return Some(CellState::Report(report.state));
+            return Some(report.cell());
         }
         let first = self.reports.iter().map(|report| report.quarter).min()?;
         let last = self.reports.iter().map(|report| report.quarter).max()?;
@@ -142,6 +142,8 @@ impl Company {
 pub enum CellState {
     /// The source has the report.
     Report(ReportState),
+    /// The report is here, and some of its numbers do not agree with others.
+    Failed,
     /// The source did not list a report.
     Absent,
     /// The company did not send it yet.
@@ -191,6 +193,19 @@ pub struct Report {
     pub checksum: Option<String>,
     /// The program that got it.
     pub script: Option<String>,
+    /// What the automatic checks gave, if they looked at it.
+    pub check: Option<Check>,
+}
+
+impl Report {
+    /// Returns the state for the map.
+    #[must_use]
+    pub fn cell(&self) -> CellState {
+        match self.check {
+            Some(Check::Done { failed: 1.., .. }) => CellState::Failed,
+            _ => CellState::Report(self.state),
+        }
+    }
 }
 
 /// A report that did not arrive yet.
@@ -285,6 +300,7 @@ mod tests {
             size: None,
             checksum: None,
             script: None,
+            check: None,
         }
     }
 

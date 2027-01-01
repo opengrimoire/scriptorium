@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use scriptorium_protocol::{Section, Statement, Table};
 
 use crate::Result;
-use crate::html::words;
 use crate::numbers::{Content, Fact, Line, build};
 use crate::rows::Exact;
 use crate::taxonomy::{Element, Part, Taxonomy, spaced};
+use crate::text;
 use crate::xbrl::{Instance, RawFact};
 
 /// Role of the section with the facts that no other section shows. Its title is empty, and the app names it.
@@ -46,10 +46,12 @@ pub fn sections(
     let mut facts = Vec::new();
     let mut elements: Vec<Element> = Vec::new();
     let mut known: HashSet<Element> = HashSet::new();
-    for raw in &instance.facts {
-        let Some(value) = raw.value.as_deref().filter(|value| !value.is_empty()) else {
+    for (number, raw) in instance.facts.iter().enumerate() {
+        let content = content(raw, number);
+        // An empty text of the whole company stays, because the table says that the company left it empty.
+        if content.is_empty() && (raw.unit.is_some() || !raw.dimensions.is_empty()) {
             continue;
-        };
+        }
         let element = Element {
             namespace: raw.namespace.clone(),
             tag: raw.tag.clone(),
@@ -58,7 +60,7 @@ pub fn sections(
             elements.push(element);
         }
         let dimensions = parts.name(&raw.dimensions);
-        facts.push(fact(raw, value, dimensions));
+        facts.push(fact(raw, content, dimensions));
     }
     let used = Parts::used(&facts, zeros);
     facts.retain(|fact| fact.dimensions.is_empty() || Parts::has(&used, fact));
@@ -222,7 +224,7 @@ impl Parts {
                 Content::Number(number) => {
                     zeros == Zeros::OfTheCompany || *number != Exact::new(0, 0)
                 }
-                Content::Words(_) => true,
+                words @ Content::Words { .. } => !words.is_empty(),
             };
             if let (true, Some(number)) = (says_something, part_number(&fact.dimensions)) {
                 used.entry(number).or_default().insert(Element {
@@ -287,16 +289,28 @@ fn name(taxonomy: &Taxonomy, element: &Element) -> String {
         .map_or_else(|| spaced(&element.tag), str::to_owned)
 }
 
-fn fact(raw: &RawFact, value: &str, dimensions: String) -> Fact {
+/// Reads the value of a fact. The number of the fact in the file finds the rest of a long text.
+fn content(raw: &RawFact, number: usize) -> Content {
+    let value = raw.value.as_deref().unwrap_or_default();
     // Only a number has a unit.
-    let number = raw.unit.as_ref().and_then(|_| value.parse::<Exact>().ok());
+    if let Some(exact) = raw.unit.as_ref().and_then(|_| value.parse::<Exact>().ok()) {
+        return Content::Number(exact);
+    }
+    let text = text::read(value);
+    Content::Words {
+        text: short(&text::words(&text)),
+        whole: (!text::is_line(&text)).then_some(number),
+    }
+}
+
+fn fact(raw: &RawFact, content: Content, dimensions: String) -> Fact {
     Fact {
         namespace: raw.namespace.clone(),
         tag: raw.tag.clone(),
         dimensions,
         unit: raw.unit.clone(),
         period: raw.period,
-        content: number.map_or_else(|| Content::Words(short(&words(value))), Content::Number),
+        content,
         decimals: raw.decimals,
         statement: None,
     }
@@ -415,6 +429,56 @@ mod tests {
                 ("Note", Some("Some & words")),
             ]
         );
+    }
+
+    #[test]
+    fn a_text_says_whether_it_is_long_or_empty() {
+        let long = format!("<p>{}</p><p>End</p>", "a ".repeat(LONGEST_TEXT));
+        let instance = Instance {
+            facts: vec![
+                raw("Long", "", &long),
+                raw("Left", "", "<p>&nbsp;</p>"),
+                raw("Left", "full:PlaceAxis=full:NorthMember", ""),
+                RawFact {
+                    value: None,
+                    ..raw("Nothing", "", "")
+                },
+            ],
+            ..instance()
+        };
+        let read = |instance: &Instance| {
+            let title = |part: &Part| (part.title.clone(), None);
+            sections(instance, &Taxonomy::default(), Zeros::OfTheForm, title).unwrap()
+        };
+        let table = read(&instance).remove(0).1;
+        let values: Vec<_> = table
+            .rows
+            .iter()
+            .filter_map(|row| Some((row.label.as_str(), row.values[0].as_ref()?)))
+            .map(|(label, value)| (label, value.whole, value.is_empty()))
+            .collect();
+        assert_eq!(
+            values,
+            [
+                ("Long", Some(0), false),
+                ("Left", None, true),
+                ("Nothing", None, true),
+            ]
+        );
+        assert!(
+            table.rows[0].values[0]
+                .as_ref()
+                .unwrap()
+                .text
+                .ends_with('…')
+        );
+
+        // A section says something only if the company wrote something.
+        let empty = Instance {
+            facts: instance.facts[1..].to_vec(),
+            ..instance
+        };
+        assert!(read(&empty).is_empty());
     }
 
     #[test]

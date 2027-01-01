@@ -201,6 +201,7 @@ impl Setup {
                 .collect(),
             wait: find_source(false, SOURCE).unwrap().pipeline.wait,
             review: false,
+            later_versions: false,
             continues: None,
             practice: None,
         };
@@ -305,7 +306,9 @@ fn the_next_run_asks_only_for_what_is_missing() {
     let (run, heard) = setup.run(Fault::Refusal);
     let reason = StopReason::Refused;
     assert_eq!(run.state, RunState::Stopped { reason });
-    assert_eq!(heard.len(), 5, "nothing after the refusal");
+    // After the wait, the run asks one time more for the list of the files and for the refused file.
+    assert_eq!(heard.len(), 7, "no saved file is asked again");
+    assert_eq!(setup.records().refusals(SOURCE).unwrap().len(), 2);
     assert!(setup.records().originals(SOURCE).unwrap().is_empty());
     assert_eq!(setup.records().files(SOURCE, NEW).unwrap().len(), 2);
 

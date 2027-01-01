@@ -1,5 +1,6 @@
 //! The steps of a script, its waits and its expected time.
 
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::Localized;
@@ -17,6 +18,13 @@ pub struct Pipeline {
     /// Shortest wait that the code allows, in seconds. The file of the source cannot set it.
     #[serde(default)]
     pub shortest_wait: Seconds,
+    /// Shortest time between a refusal of the source and the start of a run. The file of the source cannot set it.
+    #[serde(default)]
+    pub after_refusal: Seconds,
+    /// How long a run waits after a refusal before it tries one time more. It is never shorter than `after_refusal`.
+    /// The file of the source cannot set it.
+    #[serde(default)]
+    pub try_again: Wait,
     /// Usual wait between two requests.
     pub wait: Wait,
     /// The long pauses, if there are any.
@@ -92,7 +100,7 @@ impl TryFrom<f64> for Seconds {
 }
 
 /// A random wait, evenly from the shortest to the longest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Wait {
     /// Shortest wait.
@@ -133,6 +141,9 @@ pub struct Step {
     /// The wait before each request, compared with the usual one.
     #[serde(default)]
     pub wait_times: u32,
+    /// Tells whether another program does the step later, and not the run.
+    #[serde(default)]
+    pub elsewhere: bool,
     /// Short name.
     pub name: Localized,
     /// What it asks and what it accepts as an answer.
@@ -237,6 +248,17 @@ impl Pipeline {
             from,
             to: wait.to.max(from),
         }
+    }
+
+    /// Returns the moment until which no run starts because the source refused us, if it is after `now`. The newest
+    /// refusal counts. A person starts the next run: nothing starts alone when the pause ends.
+    #[must_use]
+    pub fn paused_until(&self, refusals: &[Timestamp], now: Timestamp) -> Option<Timestamp> {
+        let pause = SignedDuration::from_millis(i64::from(self.after_refusal.as_millis()));
+        let newest = refusals.iter().max()?;
+        // A moment that cannot be counted keeps the pause.
+        let until = newest.checked_add(pause).unwrap_or(Timestamp::MAX);
+        (until > now).then_some(until)
     }
 
     /// Returns what all the steps of one kind need, each time that they happen.
@@ -400,6 +422,7 @@ mod tests {
             each,
             requests: u32::from(kind.is_request()),
             wait_times,
+            elsewhere: false,
             name: text.clone(),
             detail: text,
         }
@@ -428,6 +451,8 @@ mod tests {
                 step(StepKind::Save, Each::Report, 0),
             ],
             shortest_wait: Seconds::whole(30),
+            after_refusal: Seconds::whole(1800),
+            try_again: wait(1800, 2700),
             wait: wait(30, 60),
             rest: Some(Rest {
                 every: 100,
@@ -487,5 +512,17 @@ mod tests {
         pipeline.steps.remove(0);
         let rests = |since| pipeline.estimate(&[3], wait(30, 60), since).rests;
         assert_eq!([0, 90, 91, 100].map(rests), [0, 0, 1, 1]);
+    }
+
+    #[test]
+    fn a_refusal_pauses_the_source_for_a_time() {
+        let pipeline = pipeline();
+        let at = |seconds: i64| Timestamp::UNIX_EPOCH + SignedDuration::from_secs(seconds);
+        // The newest refusal counts, wherever it is in the list.
+        let refusals = [at(100), at(1000), at(500)];
+        assert_eq!(pipeline.paused_until(&[], at(0)), None);
+        assert_eq!(pipeline.paused_until(&refusals, at(1000)), Some(at(2800)));
+        assert_eq!(pipeline.paused_until(&refusals, at(2799)), Some(at(2800)));
+        assert_eq!(pipeline.paused_until(&refusals, at(2800)), None);
     }
 }

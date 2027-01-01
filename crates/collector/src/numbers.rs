@@ -4,7 +4,9 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
-use scriptorium_protocol::{Period, Row, Section, Statement, Table, Value};
+use scriptorium_protocol::{
+    CellPlace, Finding, Period, PlacedFinding, Row, Section, Statement, Table, Value,
+};
 
 use crate::Result;
 use crate::rows::{Exact, NamedRow, read};
@@ -38,15 +40,18 @@ const UNIT_WORDS: [&str; 9] = [
     "millions",
 ];
 /// Kinds of element that a taxonomy writes at the end of its own labels, for example "Service [Member]".
-const KINDS: [&str; 10] = [
+const KINDS: [&str; 13] = [
     "Abstract",
     "Axis",
     "Domain",
     "Line Items",
     "Member",
     "Table",
+    "Text Block",
+    "bloque de texto",
     "eje",
     "miembro",
+    "partidas",
     "sinopsis",
     "tabla",
 ];
@@ -94,7 +99,18 @@ pub(crate) struct Fact {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Content {
     Number(Exact),
-    Words(String),
+    /// Words, which can be only the start of a text. Then the number of the fact finds the rest.
+    Words {
+        text: String,
+        whole: Option<usize>,
+    },
+}
+
+impl Content {
+    /// Tells whether the company left the text empty.
+    pub(crate) fn is_empty(&self) -> bool {
+        matches!(self, Self::Words { text, whole: None } if text.is_empty())
+    }
 }
 
 /// A line of a section.
@@ -127,7 +143,9 @@ fn read_facts(path: &Path) -> Result<Vec<Fact>> {
         let number = row.optional_decimal("value")?.map(Content::Number);
         let content = match number {
             Some(number) => Some(number),
-            None => row.optional_text("text")?.map(Content::Words),
+            None => row
+                .optional_text("text")?
+                .map(|text| Content::Words { text, whole: None }),
         };
         Ok(match content {
             Some(content) => Some(Fact {
@@ -235,6 +253,7 @@ fn table(
     // A note can repeat a number of the statement, sometimes rounded. The one in the statement goes first.
     facts.sort_by_key(|fact| {
         (
+            fact.content.is_empty(),
             statement.is_some() && fact.statement != statement,
             Reverse(fact.decimals),
         )
@@ -270,7 +289,7 @@ fn table(
     }
     if rows
         .iter()
-        .all(|row| row.values.iter().all(Option::is_none))
+        .all(|row| row.values.iter().flatten().all(Value::is_empty))
     {
         return None;
     }
@@ -317,6 +336,7 @@ impl Line {
             depth: u16::try_from(depth).unwrap_or(0),
             heading: values.is_empty(),
             total: self.total && !values.is_empty(),
+            part: false,
             values,
         }
     }
@@ -370,6 +390,7 @@ impl Sheet<'_> {
             })
             .map(|part| Row {
                 total: false,
+                part: true,
                 ..part
             })
             .collect();
@@ -394,14 +415,7 @@ impl Sheet<'_> {
         self.periods
             .iter()
             .map(|&period| {
-                let moment = if turn == Turn::Opening {
-                    opening(period)
-                } else {
-                    Some(Period {
-                        start: None,
-                        end: period.end,
-                    })
-                };
+                let moment = moment(period, turn == Turn::Opening);
                 self.facts
                     .iter()
                     .filter(|fact| fact.is_of(line) && is_part(fact, part))
@@ -423,15 +437,28 @@ impl Fact {
             Content::Number(number) => Value {
                 text: if negated { number.negated() } else { *number }.to_string(),
                 numeric: true,
+                whole: None,
                 unit: self.unit.clone(),
             },
-            Content::Words(words) => Value {
-                text: words.clone(),
+            Content::Words { text, whole } => Value {
+                text: text.clone(),
                 numeric: false,
+                whole: *whole,
                 unit: None,
             },
         }
     }
+}
+
+/// Returns the day whose balance a column shows: the last day, or the one before the first for an opening balance.
+fn moment(period: Period, opens: bool) -> Option<Period> {
+    if opens {
+        return opening(period);
+    }
+    Some(Period {
+        start: None,
+        end: period.end,
+    })
 }
 
 /// Returns the day before a range, whose closing balance opens the range.
@@ -448,7 +475,9 @@ fn columns(facts: &[&Fact], members: &[&Line], statement: Option<Statement>) -> 
     let shown_facts: Vec<&&Fact> = facts
         .iter()
         .filter(|fact| {
-            fact.dimensions.is_empty() || members.iter().any(|member| is_part(fact, Some(member)))
+            !fact.content.is_empty()
+                && (fact.dimensions.is_empty()
+                    || members.iter().any(|member| is_part(fact, Some(member))))
         })
         .collect();
     let ranges = shown_facts.iter().any(|fact| fact.period.start.is_some());
@@ -543,9 +572,46 @@ fn title(text: &str) -> &str {
     }
 }
 
+/// Finds the cells that show the number of a finding.
+#[must_use]
+pub fn place(finding: Finding, tables: &[(Section, Table)]) -> PlacedFinding {
+    let mut label = None;
+    let mut cells = Vec::new();
+    for (section, table) in tables {
+        for (number, row) in table.rows.iter().enumerate() {
+            if row.part || row.heading || row.tag != finding.tag {
+                continue;
+            }
+            let opens = table.rows[number + 1..]
+                .iter()
+                .any(|later| !later.part && !later.heading && later.tag == row.tag);
+            for (column, (value, &period)) in row.values.iter().zip(&table.periods).enumerate() {
+                let is_shown = value
+                    .as_ref()
+                    .is_some_and(|value| value.unit.as_deref() == Some(finding.unit.as_str()));
+                if is_shown && [Some(period), moment(period, opens)].contains(&Some(finding.period))
+                {
+                    label.get_or_insert_with(|| row.label.clone());
+                    cells.push(CellPlace {
+                        role: section.role.clone(),
+                        row: number,
+                        column,
+                    });
+                }
+            }
+        }
+    }
+    PlacedFinding {
+        finding,
+        label,
+        cells,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use jiff::civil::{Date, date};
+    use scriptorium_protocol::Rule;
 
     use super::*;
 
@@ -655,6 +721,44 @@ mod tests {
                 ("Net sales", 0, vec![Some("10")]),
             ]
         );
+    }
+
+    #[test]
+    fn a_finding_is_in_the_cells_that_show_its_day() {
+        let (first, end) = (date(2025, 1, 1), date(2025, 3, 31));
+        let before = date(2024, 12, 31);
+        let facts = [
+            fact("Change", Some(first), end, 1, ""),
+            fact("Cash", None, before, 4, ""),
+            fact("Cash", None, end, 5, ""),
+        ];
+        let lines = vec![
+            line(1, 0, "Cash", "Cash at the start", false),
+            line(2, 0, "Change", "Change", false),
+            line(3, 0, "Cash", "Cash at the end", false),
+        ];
+        let tables = build(&facts, lines);
+        let placed = |day: Date| {
+            let finding = Finding {
+                rule: Rule::Sum,
+                tag: "Cash".to_owned(),
+                period: Period {
+                    start: None,
+                    end: day,
+                },
+                unit: "USD".to_owned(),
+                stated: "0".to_owned(),
+                expected: None,
+                earlier: None,
+            };
+            let placed = place(finding, &tables);
+            let cells: Vec<_> = placed.cells.iter().map(|at| (at.row, at.column)).collect();
+            (placed.label, cells)
+        };
+        let shown = |label: &str, row| (Some(label.to_owned()), vec![(row, 0)]);
+        assert_eq!(placed(before), shown("Cash at the start", 0));
+        assert_eq!(placed(end), shown("Cash at the end", 2));
+        assert_eq!(placed(date(2023, 12, 31)), (None, Vec::new()));
     }
 
     #[test]

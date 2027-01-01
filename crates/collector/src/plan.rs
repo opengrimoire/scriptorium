@@ -1,11 +1,11 @@
 //! Turns an order into the exact work of a run. It never talks to a source.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use jiff::Timestamp;
 use scriptorium_protocol::{
-    Blocked, GroupBy, Order, Pipeline, Plan, ScriptState, Seconds, Target, Work,
+    Blocked, GroupBy, Order, Pipeline, Plan, PlanSize, ScriptState, Seconds, Target, Work,
 };
 
 use crate::catalog::disk;
@@ -99,16 +99,16 @@ pub fn prepare(
         .then(|| order.practice.unwrap_or_default());
     order.targets.sort();
     order.targets.dedup();
-    let listings = first_listings(records, definition.id)?;
+    let listings = by_target(records, definition.id)?;
     // A stopped run can name a quarter that had only another document. There is nothing to get for it.
     let empty = records.targets_of_others(definition.id)?;
     order
         .targets
         .retain(|target| listings.contains_key(target) || !empty.contains(target));
-    let mut here: HashSet<String> = records
+    let mut here: HashMap<String, Option<u64>> = records
         .originals(definition.id)?
         .into_iter()
-        .map(|original| original.report)
+        .map(|original| (original.report, Some(original.bytes)))
         .collect();
     if let (true, Some(folder)) = (definition.companies.is_empty(), &settings.finance_grimoire) {
         let companies = Grimoire::new(folder.clone()).companies()?;
@@ -116,36 +116,55 @@ pub fn prepare(
             companies
                 .into_iter()
                 .flat_map(|company| company.reports)
-                .map(|report| report.id),
+                .map(|report| (report.id, report.size)),
         );
     }
+    let versions = if order.later_versions { usize::MAX } else { 1 };
     let mut wanted = Vec::new();
+    let mut already_here = 0;
     for target in &order.targets {
-        let listing = listings.get(target).ok_or_else(|| {
+        let listings = listings.get(target).ok_or_else(|| {
             Error::NotFound(format!(
                 "a report of {} in {}",
                 target.company, target.quarter
             ))
         })?;
-        if !here.contains(&listing.report) {
-            wanted.push((target, listing));
+        for listing in listings.iter().take(versions) {
+            if here.contains_key(&listing.report) {
+                already_here += 1;
+            } else {
+                wanted.push((target, listing));
+            }
         }
     }
-    let already_here = count(order.targets.len() - wanted.len());
     let groups = group(&definition, &wanted);
+    let reports: Vec<_> = groups
+        .iter()
+        .flat_map(|group| &group.jobs)
+        .map(|job| job.report.clone())
+        .collect();
     let work = Work {
         groups: count(groups.len()),
         reports: count(wanted.len()),
     };
+    let room = disk(folders.data()).map(|disk| disk.free.saturating_sub(settings.keep_free()));
+    let known: Vec<_> = here.into_values().flatten().collect();
     let sizes = groups.iter().map(|group| count(group.jobs.len())).collect();
-    let blocked = blocked(folders, settings, records, &definition, work)?;
+    let blocked = blocked(folders, settings, records, &definition, work, now)?;
     let plan = Plan {
-        fingerprint: fingerprint(&order, work, already_here)?,
+        fingerprint: fingerprint(&order, work, &reports, already_here)?,
+        earlier: order
+            .continues
+            .map(|run| records.ended_reports(run))
+            .transpose()?
+            .unwrap_or_default(),
         since_rest: since_rest(&definition.pipeline, records.pace(definition.id)?, now),
         order,
         work,
         groups: sizes,
+        reports,
         already_here,
+        size: size(&known, work.reports, room),
         blocked,
     };
     Ok(Prepared {
@@ -155,17 +174,56 @@ pub fn prepare(
     })
 }
 
-/// Returns the report of each quarter that the map shows.
-fn first_listings(records: &Records, source: &str) -> Result<HashMap<Target, Listing>> {
-    let mut first = HashMap::new();
+/// Returns the reports of each quarter. The first one is the one that the map shows, and the others are later versions.
+fn by_target(records: &Records, source: &str) -> Result<HashMap<Target, Vec<Listing>>> {
+    let mut all: HashMap<_, Vec<_>> = HashMap::new();
     for listing in records.listings(source)? {
         let target = Target {
             company: listing.company.clone(),
             quarter: listing.quarter,
         };
-        first.entry(target).or_insert(listing);
+        all.entry(target).or_default().push(listing);
     }
-    Ok(first)
+    Ok(all)
+}
+
+/// Fewer reports than this say too little about the size of the others.
+const FEWEST_KNOWN: usize = 5;
+
+/// Half of the range of the size, in standard deviations. The real size is inside about 19 of 20 times.
+const DEVIATIONS: f64 = 2.0;
+
+/// Estimates the size of `reports` from the sizes of the reports that are here.
+///
+/// The range has two causes: the new reports differ from each other, and the average of a few known reports is not
+/// the real one. The second cause is the larger one in a long run.
+// The sizes are far below the limit of exact numbers, and the result is an estimate.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn size(known: &[u64], reports: u32, room: Option<u64>) -> Option<PlanSize> {
+    if known.len() < FEWEST_KNOWN {
+        return None;
+    }
+    let smallest = known.iter().min()?;
+    let amount = known.len() as f64;
+    let average = known.iter().map(|bytes| *bytes as f64).sum::<f64>() / amount;
+    let squares: f64 = known
+        .iter()
+        .map(|bytes| (*bytes as f64 - average).powi(2))
+        .sum();
+    let deviation = (squares / (amount - 1.0)).sqrt();
+    let new = f64::from(reports);
+    let half = DEVIATIONS * deviation * (new + new * new / amount).sqrt();
+    let usual = average * new;
+    Some(PlanSize {
+        least: ((usual - half) as u64).max(smallest * u64::from(reports)),
+        usual: usual as u64,
+        most: (usual + half) as u64,
+        room,
+    })
 }
 
 fn blocked(
@@ -174,11 +232,15 @@ fn blocked(
     records: &Records,
     definition: &Definition,
     work: Work,
+    now: Timestamp,
 ) -> Result<Option<Blocked>> {
     let busy = records
         .runs()?
         .iter()
         .any(|run| run.plan.order.source == definition.id && !run.state.is_over());
+    let paused = definition
+        .pipeline
+        .paused_until(&records.refusals(definition.id)?, now);
     Ok(match definition.script {
         ScriptState::Elsewhere => Some(Blocked::Elsewhere),
         ScriptState::Planned | ScriptState::Broken | ScriptState::Retired => {
@@ -186,8 +248,9 @@ fn blocked(
         }
         ScriptState::Working if busy => Some(Blocked::Busy),
         ScriptState::Working if work.reports == 0 => Some(Blocked::NothingToGet),
-        ScriptState::Working if is_full(folders, settings) => Some(Blocked::DiskFull),
-        ScriptState::Working => None,
+        ScriptState::Working => paused
+            .map(|until| Blocked::Refused { until })
+            .or_else(|| is_full(folders, settings).then_some(Blocked::DiskFull)),
     })
 }
 
@@ -237,8 +300,9 @@ fn group(definition: &Definition, wanted: &[(&Target, &Listing)]) -> Vec<Group> 
         .collect()
 }
 
-fn fingerprint(order: &Order, work: Work, already_here: u32) -> Result<String> {
-    let text = serde_json::to_vec(&(order, work, already_here)).map_err(Error::form("a plan"))?;
+fn fingerprint(order: &Order, work: Work, reports: &[String], already_here: u32) -> Result<String> {
+    let text =
+        serde_json::to_vec(&(order, work, reports, already_here)).map_err(Error::form("a plan"))?;
     Ok(sha256(&text))
 }
 
@@ -333,6 +397,7 @@ mod tests {
     use scriptorium_protocol::Wait;
 
     use super::*;
+    use crate::records::Original;
 
     fn target(company: &str, quarter: &str) -> Target {
         Target {
@@ -381,6 +446,7 @@ mod tests {
                 to: Seconds::whole(2),
             },
             review: true,
+            later_versions: false,
             continues: None,
             practice: Some(scriptorium_protocol::Practice::Good),
         }
@@ -431,6 +497,110 @@ mod tests {
     }
 
     #[test]
+    fn the_size_comes_from_the_reports_that_are_here() {
+        const MEGABYTE: u64 = 1_000_000;
+        let even = [MEGABYTE; 5];
+        assert_eq!(size(&even[1..], 10, None), None, "too few to know");
+        let exact = size(&even, 10, None).unwrap();
+        assert_eq!(
+            [exact.least, exact.usual, exact.most],
+            [10 * MEGABYTE; 3],
+            "equal reports have no range"
+        );
+        assert!(!exact.may_not_fit(), "the free space is not known");
+
+        // The average is 2 MB, and the deviation is the square root of 2.5 MB.
+        let mixed = [0, MEGABYTE, 2 * MEGABYTE, 3 * MEGABYTE, 4 * MEGABYTE];
+        let range = |reports, room| size(&mixed, reports, Some(room)).unwrap();
+        let long = range(400, 1200 * MEGABYTE);
+        assert_eq!(long.usual, 800 * MEGABYTE);
+        assert_eq!(long.most / MEGABYTE, 1369);
+        assert_eq!(long.least / MEGABYTE, 230);
+        assert!(long.may_not_fit(), "the high end is over the space");
+        assert!(!range(400, 1400 * MEGABYTE).may_not_fit());
+        assert_eq!(range(1, 0).least, 0, "a size is never below zero");
+        assert_eq!(range(0, 0).most, 0);
+        assert!(!range(0, 0).may_not_fit());
+    }
+
+    #[test]
+    fn a_plan_says_the_space_that_a_run_can_use() {
+        let (_folder, folders, mut records) = setup();
+        let now = Timestamp::now();
+        let plan = |records: &Records, keep_free_megabytes| {
+            let settings = Settings {
+                keep_free_megabytes,
+                ..Settings::default()
+            };
+            prepare(
+                &folders,
+                &settings,
+                records,
+                order(&[("AMX", "2025-Q1")]),
+                now,
+            )
+            .unwrap()
+            .plan
+        };
+        let first = plan(&records, 0);
+        assert_eq!(first.size, None, "no report is here");
+        let run = records.start_run(&first, now).unwrap();
+        for number in 0..FEWEST_KNOWN {
+            let original = Original {
+                report: format!("known-{number}"),
+                target: target("WALMEX", "2024-Q4"),
+                path: format!("cnbv/{number}.zip"),
+                bytes: 3000,
+                checksum: String::new(),
+                address: String::new(),
+                saved: now,
+                script: String::new(),
+            };
+            records.add_original(run, "cnbv", &original).unwrap();
+        }
+        let size = plan(&records, 0).size.unwrap();
+        assert_eq!(size.usual, 3000);
+        assert!(!size.may_not_fit());
+        let full = plan(&records, u64::MAX).size.unwrap();
+        // A system without a measure of its disk knows no room, so it gives no warning.
+        let measured = disk(folders.data()).is_some();
+        assert_eq!(
+            full.room,
+            measured.then_some(0),
+            "the settings keep all the space"
+        );
+        assert_eq!(full.may_not_fit(), measured);
+    }
+
+    #[test]
+    fn a_plan_gets_the_later_versions_only_if_the_order_says_it() {
+        let (_folder, folders, records) = setup();
+        let plan = |later_versions| {
+            let order = Order {
+                later_versions,
+                ..order(&[("WALMEX", "2024-Q4"), ("AMX", "2025-Q1")])
+            };
+            prepare(
+                &folders,
+                &Settings::default(),
+                &records,
+                order,
+                Timestamp::now(),
+            )
+            .unwrap()
+            .plan
+        };
+        let (first, all) = (plan(false), plan(true));
+        assert_eq!(first.reports, ["WALMEX-2024-Q4-1", "AMX-2025-Q1-1"]);
+        assert_eq!(
+            all.reports,
+            ["WALMEX-2024-Q4-1", "WALMEX-2024-Q4-2", "AMX-2025-Q1-1"]
+        );
+        assert_eq!((all.work.groups, all.work.reports), (2, 3));
+        assert_ne!(first.fingerprint, all.fingerprint);
+    }
+
+    #[test]
     fn a_wait_counts_from_the_last_request_of_any_run() {
         let last: Timestamp = "2026-12-25T12:00:00Z".parse().unwrap();
         let pace = Some(Pace {
@@ -457,6 +627,30 @@ mod tests {
             )
         };
         assert_eq!([0, 1079, 1080, -9].map(since), [40, 40, 0, 40]);
+    }
+
+    #[test]
+    fn a_refusal_blocks_the_next_run_for_a_time() {
+        let (_folder, folders, mut records) = setup();
+        let refusal: Timestamp = "2026-12-28T17:56:00Z".parse().unwrap();
+        let blocked = |records: &Records, minutes: i64| {
+            prepare(
+                &folders,
+                &Settings::default(),
+                records,
+                order(&[("AMX", "2025-Q1")]),
+                refusal.checked_add(minutes.minutes()).unwrap(),
+            )
+            .unwrap()
+            .plan
+            .blocked
+        };
+        assert_eq!(blocked(&records, 0), None);
+        records.add_refusal("cnbv", refusal, "403").unwrap();
+        let until = refusal.checked_add(30.minutes()).unwrap();
+        let paused = Some(Blocked::Refused { until });
+        assert_eq!([0, 29].map(|at| blocked(&records, at)), [paused, paused]);
+        assert_eq!(blocked(&records, 30), None);
     }
 
     #[test]

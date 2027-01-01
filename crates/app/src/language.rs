@@ -1,12 +1,13 @@
 //! The texts of the interface, in English and Spanish, side by side so that none can be missing.
 
+use crate::figures::{MISSING, amount};
 use gpui::{App, Global};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use scriptorium_protocol::{
-    Blocked, CellState, FailureKind, Localized, ReportState, RunState, ScriptState, StopReason,
-    Wait,
+    Blocked, CellState, FailureKind, Finding, Localized, Quarter, ReportState, Rule, RunState,
+    ScriptState, StopReason, Wait,
 };
 use serde::{Deserialize, Serialize};
 
@@ -134,6 +135,31 @@ impl Language {
         };
         format!("{} {}", group(count), words[usize::from(count != 1)])
     }
+
+    /// What the checks of a report gave, such as `Does not agree: 2 of 68` or `Checked (66), 2 changes`. A change is
+    /// a number that an earlier report states with another value.
+    pub fn checks(self, passed: u32, failed: u32, changed: u32) -> String {
+        let texts = self.texts();
+        if failed > 0 {
+            let all = u64::from(passed) + u64::from(failed) + u64::from(changed);
+            return format!("{}: {failed} {} {}", texts.disagrees, texts.of, group(all));
+        }
+        let checked = format!("{} ({})", texts.checked, group(u64::from(passed)));
+        if changed == 0 {
+            return checked;
+        }
+        format!("{checked}, {}", self.count(u64::from(changed), &CHANGES))
+    }
+
+    /// How many are left, such as `3 left`.
+    pub fn left(self, count: u64) -> String {
+        let number = group(count);
+        match self {
+            Self::En => format!("{number} left"),
+            Self::Es if count == 1 => format!("falta {number}"),
+            Self::Es => format!("faltan {number}"),
+        }
+    }
 }
 
 /// Two numbers with one unit, or only one if they are the same.
@@ -166,6 +192,10 @@ pub const COMPANIES: Noun = Noun {
 pub const FILES: Noun = Noun {
     en: ["file", "files"],
     es: ["archivo", "archivos"],
+};
+pub const CHANGES: Noun = Noun {
+    en: ["change", "changes"],
+    es: ["cambio", "cambios"],
 };
 pub const MONTHS: Noun = Noun {
     en: ["month", "months"],
@@ -279,6 +309,17 @@ texts! {
     read_help: "A program took its numbers out.", "Un programa extrajo sus números.";
     checked: "Checked", "Revisado";
     checked_help: "Its numbers passed all the checks.", "Sus números pasaron todas las revisiones.";
+    disagrees: "Does not agree", "No coincide";
+    disagrees_help: "Some of its numbers do not agree with others. The file is as the source has it.", "Algunos de sus números no coinciden con otros. El archivo está como lo tiene la fuente.";
+    agrees_with_itself: "Its numbers agree with each other and with the earlier reports here. No second source confirms them.", "Sus números coinciden entre sí y con los reportes anteriores que hay aquí. Ninguna segunda fuente los confirma.";
+    changed_since: "Its numbers agree with each other. Some have another value in an earlier report, which is usual when a company states a past period again.", "Sus números coinciden entre sí. Algunos tienen otro valor en un reporte anterior, lo que es usual cuando una empresa vuelve a presentar un periodo pasado.";
+    unread: "Its numbers could not be read", "No se pudieron leer sus números";
+    not_a_number: "Not a number", "No es un número";
+    also_stated: "Also stated as", "También aparece como";
+    other_side: "Liabilities and equity", "Pasivo y capital";
+    its_lines: "Its lines add up to", "Sus líneas suman";
+    start_and_change: "Start plus change", "Inicio más cambio";
+    earlier_report: "Earlier report", "Reporte anterior";
     published: "Published", "Publicado";
     published_help: "Everyone can download it.", "Todos lo pueden descargar.";
     absent: "No report", "Sin reporte";
@@ -300,7 +341,7 @@ texts! {
     save_copy: "Save a copy", "Guardar una copia";
     save_copy_help: "The stored original, compared with its checksum. Do not open a file that you do not trust.", "El original guardado, comparado con su suma de verificación. No abras un archivo en el que no confías.";
     saving: "Saving", "Guardando";
-    skipped: "Not a report", "No es un reporte";
+    skipped: "Left out", "Omitido";
     copy_saved: "Saved", "Guardada";
     copy_failed: "Not saved", "No se guardó";
     income: "Income", "Resultados";
@@ -309,6 +350,10 @@ texts! {
     other_sections: "More", "Más";
     no_section: "Without a section", "Sin sección";
     no_numbers: "No extracted numbers yet", "Aún no hay números extraídos";
+    company_text: "Text of the company", "Texto de la empresa";
+    left_empty: "The company left it empty", "La empresa lo dejó vacío";
+    text_picture: "Picture, only in the original", "Imagen, solo en el original";
+    text_cut: "The rest is in the original", "El resto está en el original";
     earlier: "Earlier quarter", "Trimestre anterior";
     later: "Later quarter", "Trimestre siguiente";
     above: "Company above", "Empresa de arriba";
@@ -322,12 +367,18 @@ texts! {
     requests: "Requests", "Solicitudes";
     time: "Time", "Tiempo";
     time_help: "The waits only. The answers of the server add a little.", "Solo las esperas. Las respuestas del servidor agregan un poco.";
+    size: "Size", "Tamaño";
+    size_help: "It comes from the reports that are already here.", "Viene de los reportes que ya están aquí.";
+    size_room: "A run can use", "Una ejecución puede usar";
+    size_unknown: "Too few reports are here to know it.", "Hay muy pocos reportes aquí para saberlo.";
     wait: "Wait", "Espera";
     wait_help: "A random time in this range before each request. The minimum protects the server and cannot be lower.", "Un tiempo al azar en este rango antes de cada solicitud. El mínimo protege al servidor y no puede ser menor.";
     shorter: "Shorter", "Menos";
     longer: "Longer", "Más";
     review: "Review after each report", "Revisar después de cada reporte";
     review_help: "The run waits for you after each report. Without this, it goes to the end alone, and any problem still stops it.", "La ejecución te espera después de cada reporte. Sin esto, llega al final sola, y cualquier problema la detiene.";
+    later_versions: "Later versions too", "También las versiones posteriores";
+    later_versions_help: "A company can send the same quarter again, for example after the audit. The first version always stays, and each one keeps its date.", "Una empresa puede enviar el mismo trimestre otra vez, por ejemplo después de la auditoría. La primera versión siempre se queda, y cada una conserva su fecha.";
     result: "Result", "Resultado";
     result_good: "Works", "Funciona";
     result_refusal: "Refusal", "Rechazo";
@@ -344,12 +395,15 @@ texts! {
     busy: "Another run uses this source.", "Otra ejecución usa esta fuente.";
     nothing_to_get: "Everything is already here.", "Todo está aquí.";
     disk_full: "There is not enough free disk space.", "No hay suficiente espacio libre en el disco.";
+    may_not_fit: "The disk may not have enough space.", "Puede que no haya suficiente espacio en el disco.";
+    paused: "The source refused. A new try is possible after this time.", "La fuente rechazó. Un nuevo intento es posible después de este tiempo.";
     plan_changed: "The data changed. Look at the plan again.", "Los datos cambiaron. Mira el plan de nuevo.";
     // Runs.
     no_runs: "No runs yet", "Aún no hay ejecuciones";
     requesting: "Asking", "Preguntando";
     waiting: "Waiting", "Esperando";
     resting: "Resting", "Descansando";
+    refused_waiting: "Refused, waiting", "Rechazado, en espera";
     in_review: "Waiting for your review", "Espera tu revisión";
     finished: "Finished", "Terminada";
     by_person: "Stopped by you", "Detenida por ti";
@@ -360,12 +414,13 @@ texts! {
     interrupted: "Interrupted", "Interrumpida";
     interrupted_help: "The computer or the program stopped in the middle. Everything saved before is safe.", "La computadora o el programa se detuvo a la mitad. Todo lo guardado antes está a salvo.";
     stop: "Stop", "Detener";
+    review_now: "Your review", "Tu revisión";
     accept: "It is good, next", "Está bien, sigue";
     of: "of", "de";
-    continues: "Continues run", "Continúa la ejecución";
+    continued: "Continued", "Continuación";
     started: "Started", "Inicio";
-    waited: "Waited", "Esperó";
-    rested: "Rested", "Descansó";
+    waited: "Wait", "Espera";
+    rested: "Rest", "Descanso";
     asked: "Asked", "Preguntó";
     answered: "Answered", "Respondió";
     accepted: "Accepted", "Aceptada";
@@ -429,10 +484,31 @@ impl Texts {
             CellState::Report(ReportState::Read) => (self.read, self.read_help),
             CellState::Report(ReportState::Checked) => (self.checked, self.checked_help),
             CellState::Report(ReportState::Published) => (self.published, self.published_help),
+            CellState::Failed => (self.disagrees, self.disagrees_help),
             CellState::Absent => (self.absent, self.absent_help),
             CellState::Expected => (self.expected, self.expected_help),
             CellState::Unlisted => (self.unlisted, self.unlisted_help),
         }
+    }
+
+    /// What a number does not agree with. `earlier` is the quarter of the earlier report.
+    pub fn finding(&self, finding: &Finding, earlier: Option<Quarter>) -> String {
+        let name = match finding.rule {
+            Rule::Number => return self.not_a_number.to_owned(),
+            Rule::Repeated => self.also_stated.to_owned(),
+            Rule::Balance => self.other_side.to_owned(),
+            Rule::Sum => self.its_lines.to_owned(),
+            Rule::Change => self.start_and_change.to_owned(),
+            Rule::Earlier => match earlier {
+                Some(quarter) => format!("{} {quarter}", self.earlier_report),
+                None => self.earlier_report.to_owned(),
+            },
+        };
+        let number = finding.expected.as_deref().map_or_else(
+            || MISSING.to_owned(),
+            |number| amount(number, Some(&finding.unit)),
+        );
+        format!("{name}: {number}")
     }
 
     /// Why a run cannot start.
@@ -443,6 +519,7 @@ impl Texts {
             Blocked::Busy => self.busy,
             Blocked::NothingToGet => self.nothing_to_get,
             Blocked::DiskFull => self.disk_full,
+            Blocked::Refused { .. } => self.paused,
         }
     }
 
@@ -452,6 +529,7 @@ impl Texts {
             RunState::Requesting => self.requesting,
             RunState::Waiting { .. } => self.waiting,
             RunState::Resting { .. } => self.resting,
+            RunState::Refused { .. } => self.refused_waiting,
             RunState::Review => self.in_review,
             RunState::Stopped { reason } => self.stop_reason(*reason),
             RunState::Finished => self.finished,
@@ -506,9 +584,42 @@ pub fn texts(cx: &App) -> &'static Texts {
 #[cfg(test)]
 mod tests {
     use jiff::civil::date;
-    use scriptorium_protocol::Seconds;
+    use scriptorium_protocol::{Period, Seconds};
 
     use super::*;
+
+    #[test]
+    fn a_finding_says_what_the_number_does_not_agree_with() {
+        let mut finding = Finding {
+            rule: Rule::Sum,
+            tag: "Assets".to_owned(),
+            period: Period {
+                end: jiff::civil::date(2025, 3, 31),
+                start: None,
+            },
+            unit: "MXN".to_owned(),
+            stated: "-3000".to_owned(),
+            expected: Some("-2000.5".to_owned()),
+            earlier: None,
+        };
+        let texts = Language::En.texts();
+        assert_eq!(
+            texts.finding(&finding, None),
+            "Its lines add up to: −2,000.5 MXN"
+        );
+        finding.rule = Rule::Earlier;
+        let quarter = "2024-Q4".parse().unwrap();
+        assert_eq!(
+            texts.finding(&finding, Some(quarter)),
+            format!("Earlier report {quarter}: −2,000.5 MXN")
+        );
+        finding.rule = Rule::Number;
+        assert_eq!(texts.finding(&finding, None), "Not a number");
+        assert_eq!(Language::En.checks(66, 2, 4), "Does not agree: 2 of 72");
+        assert_eq!(Language::En.checks(1066, 0, 1), "Checked (1,066), 1 change");
+        assert_eq!(Language::Es.checks(66, 0, 2), "Revisado (66), 2 cambios");
+        assert_eq!(Language::Es.checks(68, 0, 0), "Revisado (68)");
+    }
 
     #[test]
     fn a_locale_gives_the_language_of_its_first_part() {

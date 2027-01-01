@@ -1,30 +1,32 @@
 //! The data of one report: its numbers, and the original file.
 
+use std::iter;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
     App, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Role, ScrollHandle,
-    SharedString, Styled, Subscription, Task, UniformListScrollHandle, Window, div, prelude::*,
-    uniform_list,
+    SharedString, Styled, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, div,
+    prelude::*, uniform_list,
 };
 use scriptorium_protocol::{
-    Ask, CellState, Company, FailureKind, Reply, Report, ReportKey, ReportState, Row, Section,
-    Statement, Table,
+    Ask, Check, Company, FailureKind, PlacedFinding, Reply, Report, ReportKey, ReportState, Row,
+    Rule, Section, Sections, Statement, Table, Value,
 };
 
 use crate::assets::Icon;
 use crate::cells::sample;
 use crate::copy::{CopyError, FileCopy, plain_name};
-use crate::figures::{MISSING, Scale, currency, period, shown};
+use crate::figures::{MISSING, Scale, amount, currency, period, shown};
 use crate::language::{language, size, texts};
 use crate::scroll::{Area, Scroll, Scrollbar};
 use crate::steps::{Spot, Ways, heading};
 use crate::store::{Answer, Link, Store};
+use crate::text::{TextView, Wanted};
 use crate::theme::{theme, u};
 use crate::ui::{
-    Button, CLOSE_SPACE, PATIENCE, ROW, Status, TOOLTIP_DELAY, TextStyles, in_the_middle,
-    open_page, tooltip_with_title,
+    Button, CLOSE_SPACE, Look, PATIENCE, ROW, Status, TOOLTIP_DELAY, TextStyles, in_the_middle,
+    open_page, sentence, tooltip_with_lines, tooltip_with_title,
 };
 
 /// Width of the list of sections.
@@ -43,6 +45,8 @@ const BESIDE_TABLE: f32 = 12.0;
 const SAVED: Duration = Duration::from_millis(1600);
 /// Digits of the checksum that fit on a line.
 const SHORT_CHECKSUM: usize = 12;
+/// Findings that the tooltip of the state lists.
+const FINDINGS: usize = 6;
 
 /// Data that comes from the collector.
 enum Loaded<T> {
@@ -76,10 +80,20 @@ struct Shown {
     scale: Scale,
 }
 
+/// A number of a table that does not agree with another one.
+struct Mark {
+    row: usize,
+    column: usize,
+    /// What it does not agree with.
+    words: SharedString,
+    /// Whether the other number is in an earlier report, which is a change and not a failure.
+    changed: bool,
+}
+
 /// What is visible of a report. It changes as a whole, so that numbers never appear with the name of another quarter.
 struct Page {
     key: ReportKey,
-    sections: Loaded<Rc<Vec<Section>>>,
+    sections: Loaded<Rc<Sections>>,
     /// The section of the table.
     chosen: Option<Section>,
     table: Loaded<Rc<Shown>>,
@@ -87,7 +101,7 @@ struct Page {
 
 impl Page {
     /// A page without a table.
-    fn new(key: ReportKey, sections: Loaded<Rc<Vec<Section>>>) -> Self {
+    fn new(key: ReportKey, sections: Loaded<Rc<Sections>>) -> Self {
         Self {
             key,
             sections,
@@ -125,6 +139,8 @@ pub struct ReportView {
     /// The place of a table that is wider than the window.
     sides: ScrollHandle,
     sections_scroll: ScrollHandle,
+    /// A text of the table that the person is reading.
+    text: Option<Entity<TextView>>,
     connected: bool,
     _changes: Subscription,
 }
@@ -152,6 +168,7 @@ impl ReportView {
             from_start: true,
             sides: ScrollHandle::new(),
             sections_scroll: ScrollHandle::new(),
+            text: None,
             _changes: changes,
         };
         view.load(cx);
@@ -169,12 +186,14 @@ impl ReportView {
     pub fn go_to(&mut self, key: ReportKey, cx: &mut Context<Self>) {
         self.from_start |= key.source != self.key.source || key.company != self.key.company;
         self.key = key;
+        self.text = None;
         self.copying = Copying::Nothing;
         self.load(cx);
     }
 
     /// Forgets what is visible, for a view that the person did not see for a while.
     pub fn clear(&mut self) {
+        self.text = None;
         self.page = Page::new(self.key.clone(), Loaded::Soon);
         self.patience = None;
     }
@@ -184,8 +203,70 @@ impl ReportView {
         Spot::Report(self.key.clone())
     }
 
+    /// The text that is open over the table.
+    pub fn text(&self) -> Option<&Entity<TextView>> {
+        self.text.as_ref()
+    }
+
+    /// Opens the whole text of a value.
+    fn open_text(
+        &mut self,
+        row: usize,
+        column: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Loaded::Here(shown) = &self.page.table else {
+            return;
+        };
+        let table = &shown.table;
+        let (Some(row), Some(of)) = (table.rows.get(row), table.periods.get(column)) else {
+            return;
+        };
+        let Some(fact) = row
+            .values
+            .get(column)
+            .and_then(|value| value.as_ref()?.whole)
+        else {
+            return;
+        };
+        let (length, end) = period(of, language(cx));
+        let wanted = Wanted {
+            report: self.page.key.clone(),
+            fact,
+            title: row.label.clone().into(),
+            period: length
+                .map_or_else(|| end.clone(), |length| format!("{length} · {end}"))
+                .into(),
+        };
+        let this = cx.weak_entity();
+        let close = move |window: &mut Window, cx: &mut App| {
+            // The view can be closed already.
+            let _ = this.update(cx, |this, cx| this.close_text(window, cx));
+        };
+        let store = self.store.clone();
+        self.text = Some(cx.new(|cx| TextView::new(&store, wanted, close, window, cx)));
+        cx.notify();
+    }
+
+    /// Closes the text over the table. Returns false if there is none.
+    pub fn close_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.text.take() else {
+            return false;
+        };
+        let before = text.read(cx).before().cloned();
+        if let Some(before) = before {
+            window.focus(&before, cx);
+        }
+        cx.notify();
+        true
+    }
+
     /// What scrolls with the keys.
-    pub fn areas(&self) -> Vec<Area> {
+    pub fn areas(&self, cx: &App) -> Vec<Area> {
+        if let Some(text) = &self.text {
+            return text.read(cx).areas();
+        }
         vec![
             Area::of_list(&self.rows),
             Area::Handle(self.sides.clone()),
@@ -236,7 +317,7 @@ impl ReportView {
         if self.page.key == self.key
             && let Loaded::Here(sections) = &self.page.sections
         {
-            self.page.chosen = same_section(sections, self.wanted.as_ref()).cloned();
+            self.page.chosen = same_section(&sections.sections, self.wanted.as_ref()).cloned();
             self.page.table = Loaded::Waiting;
         } else {
             self.page = Page::new(self.key.clone(), Loaded::Waiting);
@@ -291,7 +372,7 @@ impl ReportView {
                         });
                     })),
                     Ok(false) => Copying::Nothing,
-                    Err(detail) => Copying::Failed(detail.into()),
+                    Err(detail) => Copying::Failed(sentence(&detail).into()),
                 };
                 cx.notify();
             });
@@ -304,7 +385,7 @@ impl ReportView {
 async fn read_page(
     store: &Entity<Store>,
     key: ReportKey,
-    sections: Option<Rc<Vec<Section>>>,
+    sections: Option<Rc<Sections>>,
     wanted: Option<&Section>,
     cx: &mut gpui::AsyncApp,
 ) -> Page {
@@ -322,12 +403,12 @@ async fn read_page(
                 Ok(Reply::Sections(sections)) if sections.sections.is_empty() => {
                     return Page::new(key, Loaded::Nothing);
                 }
-                Ok(Reply::Sections(sections)) => Rc::new(sections.sections),
+                Ok(Reply::Sections(sections)) => Rc::new(sections),
                 answer => return Page::new(key, Loaded::Failed(failed(answer))),
             }
         }
     };
-    let chosen = same_section(&sections, wanted).cloned();
+    let chosen = same_section(&sections.sections, wanted).cloned();
     let table = match &chosen {
         None => Loaded::Nothing,
         Some(section) => {
@@ -518,14 +599,7 @@ impl ReportView {
                     .note()
                     .numbers()
                     .text_color(colors.text_2)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(u(6.0))
-                            .child(sample(CellState::Report(report.state), colors))
-                            .child(texts.cell(CellState::Report(report.state)).0),
-                    )
+                    .child(self.state(report, cx))
                     .children(facts)
                     .children(report.checksum.clone().map(|checksum| {
                         let short: String = checksum.chars().take(SHORT_CHECKSUM).collect();
@@ -538,6 +612,109 @@ impl ReportView {
                             .tooltip_show_delay(TOOLTIP_DELAY)
                     })),
             )
+    }
+
+    /// The findings of the visible report.
+    fn findings(&self) -> &[PlacedFinding] {
+        match &self.page.sections {
+            Loaded::Here(sections) => &sections.findings,
+            _ => &[],
+        }
+    }
+
+    /// What a number does not agree with, in words.
+    fn words(&self, placed: &PlacedFinding, cx: &App) -> SharedString {
+        let quarter = placed.finding.earlier.as_ref().and_then(|earlier| {
+            let key = ReportKey {
+                report: earlier.clone(),
+                ..self.page.key.clone()
+            };
+            self.report(&key, cx).map(|(_, report)| report.quarter)
+        });
+        texts(cx).finding(&placed.finding, quarter).into()
+    }
+
+    /// The state of the report, and in its tooltip what the checks gave.
+    fn state(&self, report: &Report, cx: &App) -> impl IntoElement + use<> {
+        let colors = theme(cx);
+        let texts = texts(cx);
+        let language = language(cx);
+        let cell = report.cell();
+        let (mut name, help) = texts.cell(cell);
+        let shown;
+        let mut lines: Vec<(SharedString, bool)> = Vec::new();
+        match &report.check {
+            Some(Check::Done {
+                passed,
+                failed,
+                changed,
+            }) => {
+                shown = language.checks(*passed, *failed, *changed);
+                name = &shown;
+                if *failed == 0 {
+                    let words = if *changed == 0 {
+                        texts.agrees_with_itself
+                    } else {
+                        texts.changed_since
+                    };
+                    lines.push((words.into(), false));
+                }
+                for placed in self.findings().iter().take(FINDINGS) {
+                    let finding = &placed.finding;
+                    let label = placed.label.as_ref().unwrap_or(&finding.tag);
+                    let (length, end) = period(&finding.period, language);
+                    let when = length
+                        .into_iter()
+                        .chain([end])
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    lines.push((format!("{label} ({when})").into(), true));
+                    lines.push((amount(&finding.stated, Some(&finding.unit)).into(), false));
+                    lines.push((self.words(placed, cx), false));
+                }
+                let listed = self.findings().len().min(FINDINGS);
+                let more = usize::try_from(failed.saturating_add(*changed))
+                    .unwrap_or(usize::MAX)
+                    .saturating_sub(listed);
+                if more > 0 && listed > 0 {
+                    lines.push((format!("+ {more}").into(), false));
+                }
+            }
+            Some(Check::Unread { reason }) => {
+                lines.push((texts.unread.into(), true));
+                lines.push((sentence(reason).into(), false));
+            }
+            None => {}
+        }
+        if lines.is_empty() {
+            lines.push((help.into(), false));
+        }
+        let name = SharedString::from(name.to_owned());
+        div()
+            .id("state")
+            .flex()
+            .items_center()
+            .gap(u(6.0))
+            .child(sample(cell, colors))
+            .child(name)
+            .tooltip(move |_, cx| tooltip_with_lines(lines.clone(), cx))
+            .tooltip_show_delay(TOOLTIP_DELAY)
+    }
+
+    /// The numbers of the visible table that do not agree with others, with the reasons.
+    fn marks(&self, role: &str, cx: &App) -> Vec<Mark> {
+        let mut marks = Vec::new();
+        for placed in self.findings() {
+            let words = self.words(placed, cx);
+            let here = placed.cells.iter().filter(|cell| cell.role == role);
+            marks.extend(here.map(|cell| Mark {
+                row: cell.row,
+                column: cell.column,
+                words: words.clone(),
+                changed: placed.finding.rule == Rule::Earlier,
+            }));
+        }
+        marks
     }
 
     fn copy_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -563,11 +740,13 @@ impl ReportView {
 
     fn section_list(
         &self,
-        sections: &Rc<Vec<Section>>,
+        sections: &Rc<Sections>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = theme(cx);
         let texts = texts(cx);
+        let findings = &sections.findings;
+        let sections = &sections.sections;
         let mut statements: Vec<usize> = (0..sections.len())
             .filter(|index| sections[*index].statement.is_some())
             .collect();
@@ -590,6 +769,10 @@ impl ReportView {
                 .chosen
                 .as_ref()
                 .is_some_and(|chosen| chosen.role == section.role);
+            let disagrees = findings
+                .iter()
+                .flat_map(|finding| &finding.cells)
+                .any(|cell| cell.role == section.role);
             let title = if section.title.is_empty() {
                 name.clone()
             } else {
@@ -619,7 +802,17 @@ impl ReportView {
                 }))
                 .tooltip(move |_, cx| crate::ui::tooltip(title.clone(), cx))
                 .tooltip_show_delay(TOOLTIP_DELAY)
-                .child(div().min_w_0().truncate().child(name))
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .when(disagrees, |item| {
+                    item.child(
+                        div()
+                            .flex_none()
+                            .ml(u(8.0))
+                            .size(u(6.0))
+                            .rounded_full()
+                            .bg(colors.caution),
+                    )
+                })
         };
         let statements: Vec<_> = statements
             .into_iter()
@@ -669,6 +862,8 @@ impl ReportView {
         #[allow(clippy::cast_precision_loss)]
         let width = LABELS + shown.table.periods.len() as f32 * PERIOD;
         let rows = shown.clone();
+        let marks = self.marks(&shown.table.role, cx);
+        let this = cx.weak_entity();
         // The scrollbars have their own space at the right and at the bottom, so they never cover a
         // number.
         place
@@ -699,7 +894,9 @@ impl ReportView {
                                         range
                                             .filter_map(|index| {
                                                 let row = rows.table.rows.get(index)?;
-                                                Some(table_row(index, row, rows.scale, cx))
+                                                Some(table_row(
+                                                    index, row, rows.scale, &marks, &this, cx,
+                                                ))
                                             })
                                             .collect::<Vec<_>>()
                                     }
@@ -753,7 +950,56 @@ fn table_header(shown: &Shown, cx: &App) -> impl IntoElement + use<> {
         }))
 }
 
-fn table_row(index: usize, row: &Row, scale: Scale, cx: &App) -> impl IntoElement + use<> {
+/// The button of a text that is too long for the table. It is off if the company left the text empty.
+fn text_button(
+    (row, column): (usize, usize),
+    value: &Value,
+    view: &WeakEntity<ReportView>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let texts = texts(cx);
+    let lines: Vec<(SharedString, bool)> = if value.is_empty() {
+        vec![(texts.left_empty.into(), false)]
+    } else {
+        // A text with only pictures or tables without words has no start to show.
+        let start = (!value.text.is_empty()).then(|| (value.text.clone().into(), false));
+        iter::once((texts.company_text.into(), true))
+            .chain(start)
+            .collect()
+    };
+    // A tooltip that waits would come over the text.
+    let open = view
+        .upgrade()
+        .is_some_and(|view| view.read(cx).text.is_some());
+    let view = view.clone();
+    div()
+        .id("text")
+        // The icon ends where the numbers end.
+        .mr(u(-7.0))
+        .child(
+            Button::icon("open", Icon::Page, lines[0].0.clone())
+                .look(Look::Small)
+                .disabled(value.is_empty())
+                .on_press(move |_, window, cx| {
+                    // The view can be closed already.
+                    let _ = view.update(cx, |view, cx| view.open_text(row, column, window, cx));
+                }),
+        )
+        .when(!open, |button| {
+            button
+                .tooltip(move |_, cx| tooltip_with_lines(lines.clone(), cx))
+                .tooltip_show_delay(TOOLTIP_DELAY)
+        })
+}
+
+fn table_row(
+    index: usize,
+    row: &Row,
+    scale: Scale,
+    marks: &[Mark],
+    view: &WeakEntity<ReportView>,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let colors = theme(cx);
     let strong = row.heading || row.total;
     let label = SharedString::from(row.label.clone());
@@ -769,15 +1015,32 @@ fn table_row(index: usize, row: &Row, scale: Scale, cx: &App) -> impl IntoElemen
         match value {
             None if row.heading => place,
             None => place.text_color(colors.text_3).child(MISSING),
+            Some(value) if value.is_empty() || value.whole.is_some() => {
+                place.child(text_button((index, column), value, view, cx))
+            }
             Some(value) => {
-                let exact = match &value.unit {
-                    Some(unit) => format!("{} {unit}", value.text),
-                    None => value.text.clone(),
+                let unit = value.unit.as_deref();
+                let exact = if value.numeric {
+                    amount(&value.text, unit)
+                } else {
+                    value.text.clone()
                 };
-                let tag = value_tag.clone();
+                let mut lines = vec![(exact.into(), true), (value_tag.clone(), false)];
+                let of_value: Vec<&Mark> = marks
+                    .iter()
+                    .filter(|mark| (mark.row, mark.column) == (index, column))
+                    .collect();
+                lines.extend(of_value.iter().map(|mark| (mark.words.clone(), false)));
+                let disagrees = of_value.iter().any(|mark| !mark.changed);
+                // A change is usual, so it has a quiet line and not the color of a problem.
+                let changed = !disagrees && !of_value.is_empty();
                 place
+                    .when(disagrees, |place| place.text_color(colors.caution))
+                    .when(changed, |place| {
+                        place.underline().text_decoration_color(colors.text_3)
+                    })
                     .child(div().truncate().child(shown(value, scale)))
-                    .tooltip(move |_, cx| tooltip_with_title(exact.clone(), tag.clone(), cx))
+                    .tooltip(move |_, cx| tooltip_with_lines(lines.clone(), cx))
                     .tooltip_show_delay(TOOLTIP_DELAY)
             }
         }

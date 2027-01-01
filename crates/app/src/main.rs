@@ -13,6 +13,7 @@ mod figures;
 mod frame;
 mod grid;
 mod language;
+mod live;
 mod map;
 mod notices;
 mod pipelines;
@@ -29,6 +30,7 @@ mod settings;
 mod shell;
 mod steps;
 mod store;
+mod text;
 mod theme;
 mod ui;
 

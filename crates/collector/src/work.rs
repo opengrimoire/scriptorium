@@ -77,7 +77,13 @@ fn start(folders: &Folders, plan: Plan) -> Result<std::result::Result<Started, F
             detail: String::new(),
         }));
     }
-    let id = records.start_run(&prepared.plan, Timestamp::now())?;
+    let id = match prepared.plan.order.continues {
+        Some(id) => {
+            records.continue_run(id, &prepared.plan, Timestamp::now())?;
+            id
+        }
+        None => records.start_run(&prepared.plan, Timestamp::now())?,
+    };
     Ok(Ok(Started {
         id,
         prepared,
@@ -136,7 +142,7 @@ pub fn failure(error: &Error) -> Failure {
         kind: match error {
             Error::NotFound(_) => FailureKind::NotFound,
             Error::Form { .. } => FailureKind::Damaged,
-            Error::Busy(_) => FailureKind::Blocked,
+            Error::Busy(_) | Error::Paused { .. } => FailureKind::Blocked,
             Error::File { .. } | Error::Records(_) => FailureKind::Internal,
         },
         detail: error.to_string(),

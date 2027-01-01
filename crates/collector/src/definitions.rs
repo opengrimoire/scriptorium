@@ -3,8 +3,9 @@
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use scriptorium_protocol::{Each, Localized, Pipeline, Quarter, ScriptState, Seconds};
+use scriptorium_protocol::{Each, Localized, Pipeline, Quarter, ScriptState, Seconds, Wait};
 
+use crate::check::Rules;
 use crate::{Error, Result};
 
 /// The limit of a source, below what we know or believe that its server accepts.
@@ -12,6 +13,10 @@ use crate::{Error, Result};
 /// These values are in the code on purpose. A file can make a run slower, never faster.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Limit {
+    /// Shortest time between a refusal and the start of a run.
+    after_refusal: Seconds,
+    /// Longest wait of a run after a refusal, before it tries one time more. The shortest is `after_refusal`.
+    longest_after_refusal: Seconds,
     /// Shortest wait between two requests.
     shortest_wait: Seconds,
     /// Rests that the source needs.
@@ -26,8 +31,12 @@ struct LimitRest {
     shortest: Seconds,
 }
 
-/// CNBV does not publish a limit. It refused us after 651 requests at about 3 seconds each.
+/// CNBV does not publish a limit. It refused us after 651 requests at about 3 seconds each. After a refusal, it
+/// answered again 27 minutes later one time, and some hours later another time. With 2 to 5 minutes between requests,
+/// it refused 3 of 1453, with no relation to the pace or the count, and the same request passed 30 minutes later or more.
 const CNBV: Limit = Limit {
+    after_refusal: Seconds::whole(30 * 60),
+    longest_after_refusal: Seconds::whole(45 * 60),
     shortest_wait: Seconds::whole(30),
     rest: Some(LimitRest {
         every: 100,
@@ -35,14 +44,19 @@ const CNBV: Limit = Limit {
     }),
 };
 
-/// The SEC publishes its limit, 10 requests per second. This is 8, to stay clearly below it.
+/// The SEC publishes its limit, 10 requests per second. This is 8, to stay clearly below it. It also says that it
+/// answers again when the requests stay below the limit for 10 minutes. The pause is twice that.
 const SEC: Limit = Limit {
+    after_refusal: Seconds::whole(20 * 60),
+    longest_after_refusal: Seconds::whole(30 * 60),
     shortest_wait: Seconds::millis(125),
     rest: None,
 };
 
-/// The invented source uses no network. Its short waits only show how a run works.
+/// The invented source uses no network. Its short waits and its short pause only show how a run works.
 const PRACTICE: Limit = Limit {
+    after_refusal: Seconds::whole(20),
+    longest_after_refusal: Seconds::whole(30),
     shortest_wait: Seconds::whole(1),
     rest: None,
 };
@@ -72,6 +86,8 @@ pub struct Definition {
     pub client: Option<String>,
     /// The companies, if the file of the source lists them.
     pub companies: Vec<CompanyFile>,
+    /// How its numbers relate to each other, if this program checks them.
+    pub rules: Option<Rules>,
 }
 
 impl Definition {
@@ -159,6 +175,7 @@ pub fn sources(practice: bool) -> Result<Vec<Definition>> {
             "practice",
             include_str!("../../../sources/practice/source.toml"),
             Some(include_str!("../../../sources/practice/companies.toml")),
+            Some(include_str!("../../../sources/practice/checks.toml")),
             PRACTICE,
         )?]);
     }
@@ -167,12 +184,14 @@ pub fn sources(practice: bool) -> Result<Vec<Definition>> {
             "sec",
             include_str!("../../../sources/sec/source.toml"),
             None,
+            None,
             SEC,
         )?,
         definition(
             "cnbv",
             include_str!("../../../sources/cnbv/source.toml"),
             Some(include_str!("../../../sources/cnbv/companies.toml")),
+            Some(include_str!("../../../sources/cnbv/checks.toml")),
             CNBV,
         )?,
     ])
@@ -205,6 +224,7 @@ fn definition(
     id: &'static str,
     source: &str,
     companies: Option<&str>,
+    rules: Option<&str>,
     limit: Limit,
 ) -> Result<Definition> {
     let file: SourceFile = parse(id, source)?;
@@ -225,6 +245,7 @@ fn definition(
         client: file.client,
         datasets: file.datasets,
         companies: companies.company,
+        rules: rules.map(|text| Rules::read(id, text)).transpose()?,
     })
 }
 
@@ -263,10 +284,16 @@ fn within(limit: Limit, mut pipeline: Pipeline) -> std::result::Result<Pipeline,
         return Err("a request needs a wait, and another step has none");
     }
     pipeline.shortest_wait = limit.shortest_wait;
+    pipeline.after_refusal = limit.after_refusal;
+    pipeline.try_again = Wait {
+        from: limit.after_refusal,
+        to: limit.longest_after_refusal.max(limit.after_refusal),
+    };
     Ok(pipeline)
 }
 
-fn parse<T: DeserializeOwned>(what: &str, text: &str) -> Result<T> {
+/// Reads a tracked file.
+pub(crate) fn parse<T: DeserializeOwned>(what: &str, text: &str) -> Result<T> {
     toml::from_str(text).map_err(Error::form(what))
 }
 
@@ -289,6 +316,9 @@ mod tests {
             let source = find(id);
             assert!(regions.iter().any(|region| region.id == source.region));
             assert!(source.pipeline.wait.from >= source.pipeline.shortest_wait);
+            // The try after a refusal never comes before a person could continue, and its moment is random.
+            let again = source.pipeline.try_again;
+            assert!(again.from >= source.pipeline.after_refusal && again.is_random());
             assert_eq!(source.script, ScriptState::Working);
             assert!(source.client.is_some() || id == "practice");
             if source.file_ending.is_some() {

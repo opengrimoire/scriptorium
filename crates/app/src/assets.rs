@@ -38,6 +38,7 @@ icons! {
     Calendar = "calendar-clock.svg",
     Check = "check.svg",
     Checked = "shield-check.svg",
+    Clock = "clock.svg",
     Close = "x.svg",
     Computer = "monitor.svg",
     CursorArrow = "cursor-arrow.svg",

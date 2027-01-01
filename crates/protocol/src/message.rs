@@ -4,10 +4,10 @@ use std::io::{self, BufRead, Read};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Catalog, Command, Entry, Order, Plan, Run, RunId, Sections, SourceId, Table};
+use crate::{Catalog, Command, Entry, Order, Plan, Run, RunId, Sections, SourceId, Table, Text};
 
 /// Version of the messages. Both programs must have the same one.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 10;
 
 /// Word at the start of the greeting. The app skips lines before it, because the shell of a server can print its own.
 pub const GREETING: &str = "scriptorium-collector";
@@ -59,6 +59,13 @@ pub enum Ask {
         report: ReportKey,
         /// Name of the section.
         role: String,
+    },
+    /// The whole text of a value that is too long for a table.
+    Text {
+        /// The report.
+        report: ReportKey,
+        /// The number in [`crate::Value::whole`].
+        fact: usize,
     },
     /// A part of the original document, unchanged.
     Original {
@@ -133,6 +140,8 @@ pub enum Reply {
     Sections(Sections),
     /// Numbers of one section.
     Table(Table),
+    /// A whole text.
+    Text(Text),
     /// A part of a document.
     Original(Chunk),
     /// A plan.

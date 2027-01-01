@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use scriptorium_protocol::{
-    Command, Entry, Event, Plan, Quarter, Run, RunId, RunState, StopReason, Target,
+    Check, Command, Entry, Event, Finding, Plan, Quarter, Run, RunId, RunState, StopReason, Target,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -23,7 +23,7 @@ use crate::{Error, Result};
 const BUSY: Duration = Duration::from_secs(10);
 
 /// The changes of the form of the records, in order. An old file gets the ones that it does not have.
-const FORMS: [&str; 2] = ["
+const FORMS: [&str; 4] = ["
 CREATE TABLE listings (
     source TEXT NOT NULL,
     report TEXT NOT NULL,
@@ -110,6 +110,25 @@ CREATE TABLE others (
     run INTEGER NOT NULL REFERENCES runs (id),
     PRIMARY KEY (source, report)
 ) STRICT;
+", "
+-- What the checks of an original gave. The program can always make it again from the files.
+CREATE TABLE checks (
+    source TEXT NOT NULL,
+    report TEXT NOT NULL,
+    at TEXT NOT NULL,
+    -- It changes when the rules or the compared reports change, so an old result is not used.
+    basis TEXT NOT NULL,
+    result TEXT NOT NULL,
+    findings TEXT NOT NULL,
+    PRIMARY KEY (source, report)
+) STRICT;
+", "
+-- A number that an earlier report states with another value has its own count. In the older forms it counted as a
+-- failure, and the logs of that time have no failure of another kind. The results are made again from the files.
+UPDATE entries
+SET event = json_set(event, '$.check.changed', json_extract(event, '$.check.failed'), '$.check.failed', 0)
+WHERE json_extract(event, '$.event') = 'checked' AND json_extract(event, '$.check.result') = 'done';
+DELETE FROM checks;
 "];
 
 /// A report that a source listed.
@@ -173,6 +192,19 @@ impl File {
     pub fn name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or_default()
     }
+}
+
+/// What the checks of an original gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checked {
+    /// Identifier at the source.
+    pub report: String,
+    /// Text of the rules and the reports that gave the result.
+    pub basis: String,
+    /// The result.
+    pub check: Check,
+    /// The first numbers that do not agree.
+    pub findings: Vec<Finding>,
 }
 
 /// When a source got its last request.
@@ -395,6 +427,53 @@ impl Records {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Returns what the checks of a source gave.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the records cannot be read.
+    pub fn checks(&self, source: &str) -> Result<Vec<Checked>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT report, basis, result, findings FROM checks WHERE source = ?1")?;
+        let rows = statement.query_map([source], |row| {
+            Ok(Checked {
+                report: row.get(0)?,
+                basis: row.get(1)?,
+                check: row.get::<_, Json<Check>>(2)?.0,
+                findings: row.get::<_, Json<Vec<Finding>>>(3)?.0,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Keeps what the checks of some originals gave, instead of their earlier results.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the records cannot be written.
+    pub fn set_checks(&mut self, source: &str, at: Timestamp, results: &[Checked]) -> Result<()> {
+        self.change(|transaction| {
+            let mut statement = transaction.prepare(
+                "INSERT INTO checks (source, report, at, basis, result, findings)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (source, report) DO UPDATE SET
+                 at = ?3, basis = ?4, result = ?5, findings = ?6",
+            )?;
+            for result in results {
+                statement.execute(params![
+                    source,
+                    result.report,
+                    at.to_string(),
+                    result.basis,
+                    json(&result.check)?,
+                    json(&result.findings)?,
+                ])?;
+            }
+            Ok(())
+        })
+    }
+
     /// Returns when a source got its last request, if it got any.
     ///
     /// # Errors
@@ -483,6 +562,24 @@ impl Records {
             .ok_or_else(|| Error::NotFound(format!("the run {id}")))
     }
 
+    /// Returns how many reports a run saved or left out.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the run does not exist.
+    pub fn ended_reports(&self, id: RunId) -> Result<u32> {
+        self.connection
+            .query_row(
+                "SELECT saved + (SELECT count(*) FROM entries
+                                 WHERE run = ?1 AND json_extract(event, '$.event') = 'skipped')
+                 FROM runs WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("the run {id}")))
+    }
+
     /// Returns the log of a run, after an entry.
     ///
     /// # Errors
@@ -548,6 +645,31 @@ impl Records {
         })
     }
 
+    /// Starts a stopped run again, with the plan of the work that was left. The run keeps its number, its log and
+    /// its counts.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the run is not a stopped run of the source of the plan, or if the records cannot be written.
+    pub fn continue_run(&mut self, id: RunId, plan: &Plan, now: Timestamp) -> Result<()> {
+        let old = self.run(id)?;
+        if old.plan.order.source != plan.order.source
+            || !matches!(old.state, RunState::Stopped { .. })
+        {
+            return Err(Error::NotFound(format!(
+                "a stopped run {id} of {}",
+                plan.order.source
+            )));
+        }
+        self.change(|transaction| {
+            transaction.execute(
+                "UPDATE runs SET plan = ?2, state = ?3, ended = NULL WHERE id = ?1",
+                params![id, json(plan)?, json(&RunState::Requesting)?],
+            )?;
+            add_entry(transaction, id, now, None, &Event::Continued)
+        })
+    }
+
     /// Writes the state of a run and what happened, together.
     ///
     /// # Errors
@@ -585,6 +707,52 @@ impl Records {
                     params![run, now.to_string(), detail.as_deref().unwrap_or_default()],
                 )?;
             }
+            Ok(())
+        })
+    }
+
+    /// Writes that the source refused a request of a run, and the long wait before the run tries one time more,
+    /// together. The refusal counts for the pause of the source, as one that stops a run does.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the end of the wait cannot be counted, or if the records cannot be written.
+    pub fn note_refusal(
+        &mut self,
+        run: RunId,
+        now: Timestamp,
+        target: Option<&Target>,
+        detail: &str,
+        millis: u64,
+        step: Option<u16>,
+    ) -> Result<()> {
+        let until = now
+            .checked_add(std::time::Duration::from_millis(millis))
+            .map_err(Error::form("the end of a wait"))?;
+        let refused = Event::Refused {
+            detail: (!detail.is_empty()).then(|| detail.to_owned()),
+        };
+        let waited = Event::Waited {
+            millis,
+            rest: true,
+            step,
+        };
+        self.change(|transaction| {
+            transaction.execute(
+                "UPDATE runs SET state = ?2, current = coalesce(?3, current) WHERE id = ?1",
+                params![
+                    run,
+                    json(&RunState::Refused { until })?,
+                    target.map(json).transpose()?,
+                ],
+            )?;
+            add_entry(transaction, run, now, target, &refused)?;
+            add_entry(transaction, run, now, target, &waited)?;
+            transaction.execute(
+                "INSERT INTO refusals (source, at, detail)
+                 SELECT source, ?2, ?3 FROM runs WHERE id = ?1 ON CONFLICT DO NOTHING",
+                params![run, now.to_string(), detail],
+            )?;
             Ok(())
         })
     }
@@ -901,8 +1069,63 @@ fn add_bytes(transaction: &Transaction<'_>, run: RunId, bytes: u64) -> Result<()
 }
 
 #[cfg(test)]
+impl Records {
+    /// Forgets all results, as in the records of a version without checks.
+    pub fn forget_checks(&mut self) -> Result<()> {
+        self.change(|transaction| Ok(transaction.execute_batch("DELETE FROM checks")?))
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_log_counts_the_changes_since_earlier_reports_apart() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("records.db");
+        let old = Connection::open(&path).unwrap();
+        for form in &FORMS[..3] {
+            old.execute_batch(form).unwrap();
+        }
+        old.pragma_update(None, "user_version", 3).unwrap();
+        old.execute_batch(
+            r#"INSERT INTO runs (id, source, plan, started, state) VALUES (1, 'cnbv', '{}', '', '{}');
+            INSERT INTO entries (run, number, at, event) VALUES
+                (1, 1, '2026-12-28T19:00:00Z', '{"event":"checked","check":{"result":"done","passed":260,"failed":8}}'),
+                (1, 2, '2026-12-28T19:00:01Z', '{"event":"checked","check":{"result":"unread","reason":"a"}}'),
+                (1, 3, '2026-12-28T19:00:02Z', '{"event":"finished"}');
+            INSERT INTO checks (source, report, at, basis, result, findings)
+                VALUES ('cnbv', '1', '', '', '{"result":"done","passed":260,"failed":8}', '[]');"#,
+        )
+        .unwrap();
+        drop(old);
+
+        let records = Records::open(&path).unwrap();
+        let events: Vec<Event> = records
+            .log(1, 0)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.event)
+            .collect();
+        let check = Check::Done {
+            passed: 260,
+            failed: 0,
+            changed: 8,
+        };
+        let reason = "a".to_owned();
+        assert_eq!(
+            events,
+            [
+                Event::Checked { check },
+                Event::Checked {
+                    check: Check::Unread { reason }
+                },
+                Event::Finished,
+            ]
+        );
+        assert!(records.checks("cnbv").unwrap().is_empty());
+    }
 
     #[test]
     fn an_old_file_keeps_its_content() {

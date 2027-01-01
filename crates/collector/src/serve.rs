@@ -11,17 +11,19 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use jiff::Timestamp;
 use scriptorium_protocol::{
-    Ask, Chunk, Failure, FailureKind, GREETING, Greeting, HEARTBEAT_SECONDS, Line, Plan, Question,
-    Reply, ReportKey, Section, Sections, Table, VERSION, read_line,
+    Ask, Chunk, Failure, FailureKind, Finding, GREETING, Greeting, HEARTBEAT_SECONDS, Line, Plan,
+    Question, Reply, ReportKey, Section, Sections, Table, Text, VERSION, read_line,
 };
 
 use crate::config::Settings;
+use crate::definitions::sources;
 use crate::folders::Folders;
 use crate::grimoire::{Grimoire, Stored};
 use crate::plan::{full_path, prepare};
 use crate::records::Records;
 use crate::work::failure;
-use crate::{Error, Result, catalog, cnbv, numbers, practice, recovery, sec};
+use crate::xbrl::Instance;
+use crate::{Error, Result, catalog, check, cnbv, numbers, practice, recovery, sec, text};
 
 /// Longest time between two looks at the records.
 const LOOK: Duration = Duration::from_millis(500);
@@ -50,7 +52,12 @@ pub fn serve(
             practice: folders.is_practice(),
         },
     )?;
-    let mut server = Server::new(folders)?;
+    let mut server = Server::new(folders.clone())?;
+    thread::spawn(move || {
+        if let Err(error) = check_all(&folders) {
+            eprintln!("{} {error}", Timestamp::now());
+        }
+    });
     let (send, questions) = mpsc::channel();
     thread::spawn(move || {
         let mut input = BufReader::new(input);
@@ -90,6 +97,15 @@ fn say(output: &mut impl Write, line: &impl serde::Serialize) -> Result<()> {
         .write_all(&text)
         .and_then(|()| output.flush())
         .map_err(Error::form("the connection"))
+}
+
+/// Checks the saved reports that have no result of the current rules, for example after an update of this program.
+fn check_all(folders: &Folders) -> Result<()> {
+    let mut records = Records::open(&folders.records())?;
+    for definition in sources(folders.is_practice())? {
+        check::renew(folders, &mut records, &definition, None)?;
+    }
+    Ok(())
 }
 
 struct Server {
@@ -170,13 +186,7 @@ impl Server {
                 &self.records,
                 now,
             )?),
-            Ask::Sections { report } => Reply::Sections(Sections {
-                sections: self
-                    .numbers(report)?
-                    .iter()
-                    .map(|(section, _)| section.clone())
-                    .collect(),
-            }),
+            Ask::Sections { report } => Reply::Sections(self.sections(report)?),
             Ask::Table { report, role } => Reply::Table(
                 self.numbers(report)?
                     .iter()
@@ -184,6 +194,7 @@ impl Server {
                     .map(|(_, table)| table.clone())
                     .ok_or_else(|| Error::NotFound(format!("the section {role}")))?,
             ),
+            Ask::Text { report, fact } => Reply::Text(self.text(&report, fact)?),
             Ask::Original { report, offset } => {
                 Reply::Original(chunk(&self.stored(&report)?, offset)?)
             }
@@ -206,6 +217,25 @@ impl Server {
             .clone()
             .map(Grimoire::new)
             .ok_or_else(|| Error::NotFound("the folder of Finance Grimoire".to_owned()))
+    }
+
+    /// Returns the sections of a report, and where its findings are.
+    fn sections(&mut self, report: ReportKey) -> Result<Sections> {
+        let found: Vec<Finding> = self
+            .records
+            .checks(&report.source)?
+            .into_iter()
+            .find(|checked| checked.report == report.report)
+            .map(|checked| checked.findings)
+            .unwrap_or_default();
+        let tables = self.numbers(report)?;
+        Ok(Sections {
+            sections: tables.iter().map(|(section, _)| section.clone()).collect(),
+            findings: found
+                .into_iter()
+                .map(|finding| numbers::place(finding, tables))
+                .collect(),
+        })
     }
 
     fn numbers(&mut self, report: ReportKey) -> Result<&[(Section, Table)]> {
@@ -235,6 +265,9 @@ impl Server {
                 let path = self.stored(&report)?.path;
                 let content = fs::read(&path).map_err(Error::at(&path))?;
                 cnbv::report::read(&self.folders, &content)?
+            } else if report.source == practice::SOURCE {
+                let path = self.stored(&report)?.path;
+                practice::tables(&fs::read(&path).map_err(Error::at(&path))?)?
             } else {
                 Vec::new()
             };
@@ -244,6 +277,33 @@ impl Server {
             .numbers
             .as_ref()
             .map_or(&[], |(_, tables)| tables.as_slice()))
+    }
+
+    /// Reads a whole text from the saved file.
+    fn text(&self, report: &ReportKey, fact: usize) -> Result<Text> {
+        let content = || -> Result<Vec<u8>> {
+            let path = self.stored(report)?.path;
+            fs::read(&path).map_err(Error::at(&path))
+        };
+        let instance = if report.source == sec::SOURCE {
+            let files: Vec<_> = self
+                .records
+                .files(&report.source, &report.report)?
+                .iter()
+                .map(|file| full_path(&self.folders, &file.path))
+                .collect();
+            sec::report::instance(&files)?
+        } else if report.source == cnbv::SOURCE {
+            Some(Instance::from_zip(&content()?)?)
+        } else if report.source == practice::SOURCE {
+            Some(practice::read(&content()?)?)
+        } else {
+            None
+        };
+        instance
+            .and_then(|instance| instance.facts.into_iter().nth(fact)?.value)
+            .map(|value| text::read(&value))
+            .ok_or_else(|| Error::NotFound(format!("the text {fact}")))
     }
 
     fn stored(&self, key: &ReportKey) -> Result<Stored> {

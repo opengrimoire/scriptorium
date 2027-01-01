@@ -26,8 +26,25 @@ const LARGEST: u64 = 100_000_000;
 const GOOD: u16 = 200;
 /// Statuses of a site that does not want the request.
 const REFUSALS: [u16; 4] = [401, 403, 429, 503];
+/// Refusals that can end by themselves: the site blocks us, or it is busy. A site that asks for a login does not
+/// change its answer.
+const PASSING: [u16; 3] = [403, 429, 503];
+
+/// Header with the wait that a site asks for before the next request.
+const ASKED_WAIT: &str = "retry-after";
+
 /// Headers that identify a session. They are never saved.
 const PRIVATE_HEADERS: [&str; 2] = ["set-cookie", "set-cookie2"];
+
+/// Reads the seconds of the wait that a site asks for. The other form of this header, a date, is not read.
+fn asked_seconds(value: &ureq::http::HeaderValue) -> Option<u64> {
+    value.to_str().ok()?.trim().parse().ok()
+}
+
+/// Tells whether a status is a refusal that can end by itself, so that one later try has sense.
+fn can_pass_later(status: u16) -> bool {
+    PASSING.contains(&status)
+}
 
 /// The fields of a form, in their order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -152,6 +169,7 @@ fn receive(answer: ureq::http::Response<ureq::Body>) -> Reaction {
         .filter(|(name, _)| !PRIVATE_HEADERS.contains(&name.as_str()))
         .map(|(name, value)| format!("{name}: {}\n", String::from_utf8_lossy(value.as_bytes())))
         .collect();
+    let asked = answer.headers().get(ASKED_WAIT).map(asked_seconds);
     let mut content = Vec::new();
     // What arrives before a cut stays, because it cost a request.
     let end = answer
@@ -160,7 +178,12 @@ fn receive(answer: ureq::http::Response<ureq::Body>) -> Reaction {
         .take(LARGEST + 1)
         .read_to_end(&mut content);
     let problem = if REFUSALS.contains(&status) {
-        Some((StopReason::Refused, format!("the status is {status}")))
+        let wait = match asked {
+            Some(Some(seconds)) => format!(" and the site asks for a wait of {seconds} seconds"),
+            Some(None) => " and the site asks for a wait that is not in seconds".to_owned(),
+            None => String::new(),
+        };
+        Some((StopReason::Refused, format!("the status is {status}{wait}")))
     } else if status != GOOD {
         Some((StopReason::Unexpected, format!("the status is {status}")))
     } else if let Err(error) = end {
@@ -177,6 +200,11 @@ fn receive(answer: ureq::http::Response<ureq::Body>) -> Reaction {
         status: Some(status),
         headers,
         content,
+        // A wait that cannot be read could be longer than ours, so a person decides.
+        passes: matches!(problem, Some((StopReason::Refused, _)))
+            && can_pass_later(status)
+            && asked != Some(None),
+        later: asked.flatten(),
         problem: problem.map(|(reason, detail)| Problem { reason, detail }),
         other: None,
     }
@@ -279,6 +307,33 @@ mod tests {
         assert_eq!(reaction.status, None);
         assert_eq!(reason(&reaction), Some(StopReason::Connection));
         assert_eq!(site.heard().len(), 1);
+    }
+
+    #[test]
+    fn a_refusal_says_if_a_later_try_has_sense_and_the_wait_that_the_site_asks_for() {
+        for (status, headers, passes, later) in [
+            (403, "", true, None),
+            (401, "", false, None),
+            (429, "Retry-After: 120\r\n", true, Some(120)),
+            // A date could be far away, and the program does not read it.
+            (
+                503,
+                "Retry-After: Fri, 01 Jan 2027 10:00:00 GMT\r\n",
+                false,
+                None,
+            ),
+        ] {
+            let site = Site::new(move |_| answer(status, headers, b"no"));
+            let reaction = client(&site).ask(&format!("{}/", site.origin), None);
+            assert_eq!(reason(&reaction), Some(StopReason::Refused), "{status}");
+            assert_eq!(
+                (reaction.passes, reaction.later),
+                (passes, later),
+                "{status}"
+            );
+            let detail = reaction.problem.map(|problem| problem.detail).unwrap();
+            assert_eq!(detail.contains("wait"), !headers.is_empty(), "{detail}");
+        }
     }
 
     #[test]

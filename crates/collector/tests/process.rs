@@ -13,7 +13,8 @@ use scriptorium_protocol::{
     ReportKey, Run, RunState, Seconds, StopReason, Target, VERSION, Wait, read_line,
 };
 
-const PATIENCE: Duration = Duration::from_secs(40);
+/// Longest time of a run. The practice source waits up to 30 seconds after a refusal.
+const PATIENCE: Duration = Duration::from_secs(90);
 
 struct App {
     process: Child,
@@ -95,6 +96,31 @@ impl App {
         self.process.kill().expect("the collector ends");
         self.process.wait().expect("the collector ended");
     }
+
+    /// The number of the first text of a report that its tables do not show whole.
+    fn long_text(&mut self, report: &ReportKey) -> Option<usize> {
+        let report = report.clone();
+        let sections = match self.ask(Ask::Sections {
+            report: report.clone(),
+        }) {
+            Reply::Sections(sections) => sections.sections,
+            other => panic!("{other:?}"),
+        };
+        sections.into_iter().find_map(|section| {
+            let ask = Ask::Table {
+                report: report.clone(),
+                role: section.role,
+            };
+            match self.ask(ask) {
+                Reply::Table(table) => table
+                    .rows
+                    .into_iter()
+                    .flat_map(|row| row.values)
+                    .find_map(|value| value?.whole),
+                other => panic!("{other:?}"),
+            }
+        })
+    }
 }
 
 fn order(practice: Practice) -> Order {
@@ -111,6 +137,7 @@ fn order(practice: Practice) -> Order {
             to: Seconds::whole(1),
         },
         review: false,
+        later_versions: false,
         continues: None,
         practice: Some(practice),
     }
@@ -144,15 +171,31 @@ fn a_run_lives_longer_than_its_connection() {
         (run.state, run.saved, run.requests),
         (RunState::Finished, 2, 6)
     );
+    let report = ReportKey {
+        source: "practice".to_owned(),
+        company: "GAMA".to_owned(),
+        report: "GAMA-2025-Q2".to_owned(),
+    };
     match app.ask(Ask::Original {
-        report: ReportKey {
-            source: "practice".to_owned(),
-            company: "GAMA".to_owned(),
-            report: "GAMA-2025-Q2".to_owned(),
-        },
+        report: report.clone(),
         offset: 0,
     }) {
-        Reply::Original(chunk) => assert_eq!(chunk.name, "GAMA-2025-Q2.json"),
+        Reply::Original(chunk) => assert_eq!(chunk.name, "GAMA-2025-Q2.xbrl"),
+        other => panic!("{other:?}"),
+    }
+    let fact = app.long_text(&report).expect("a text that is not a line");
+    match app.ask(Ask::Text {
+        report: report.clone(),
+        fact,
+    }) {
+        Reply::Text(text) => assert!(text.blocks.len() > 1, "{text:?}"),
+        other => panic!("{other:?}"),
+    }
+    match app.ask(Ask::Text {
+        report,
+        fact: usize::MAX,
+    }) {
+        Reply::Failed(failure) => assert_eq!(failure.kind, FailureKind::NotFound),
         other => panic!("{other:?}"),
     }
 }
@@ -179,11 +222,44 @@ fn a_power_cut_ends_the_run_and_a_person_continues_it() {
     let mut next = order(Practice::Good);
     next.continues = Some(run.id);
     let plan = app.plan(next);
-    assert_eq!((plan.already_here, plan.work.reports), (1, 1));
+    assert_eq!((plan.already_here, plan.earlier, plan.all()), (1, 1, 2));
     let start = Ask::Start {
         plan: Box::new(plan),
     };
-    assert_eq!(app.ask(start), Reply::Started(2));
+    assert_eq!(
+        app.ask(start),
+        Reply::Started(run.id),
+        "the same run goes on"
+    );
     let run = app.wait_for_end();
-    assert_eq!((run.state, run.saved), (RunState::Finished, 1));
+    assert_eq!((run.id, run.state, run.saved), (1, RunState::Finished, 2));
+}
+
+#[test]
+fn a_refusal_stops_the_run_and_pauses_the_source() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let mut app = App::start(folder.path());
+    let plan = app.plan(order(Practice::Refusal));
+    let start = Ask::Start {
+        plan: Box::new(plan),
+    };
+    assert_eq!(app.ask(start), Reply::Started(1));
+    let run = app.wait_for_end();
+    let reason = StopReason::Refused;
+    assert_eq!(run.state, RunState::Stopped { reason });
+    let mut next = order(Practice::Good);
+    next.continues = Some(run.id);
+    let plan = app.plan(next);
+    assert!(
+        matches!(plan.blocked, Some(Blocked::Refused { until }) if until > jiff::Timestamp::now()),
+        "{:?}",
+        plan.blocked
+    );
+    match app.ask(Ask::Start {
+        plan: Box::new(plan),
+    }) {
+        Reply::Failed(failure) => assert_eq!(failure.kind, FailureKind::Blocked),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(app.newest().id, run.id, "no run started");
 }

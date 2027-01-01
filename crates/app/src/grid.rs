@@ -241,7 +241,7 @@ impl Grid {
         let quarter = self
             .states(region, company)
             .iter()
-            .rposition(|state| matches!(state, Some(CellState::Report(_))))?;
+            .rposition(|state| matches!(state, Some(CellState::Report(_) | CellState::Failed)))?;
         Some(Cell {
             region,
             company,

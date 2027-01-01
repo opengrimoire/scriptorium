@@ -3,7 +3,7 @@ name = { en = "Practice", es = "Práctica" }
 site = "https://example.invalid/"
 region = "practice"
 script = "working"
-file_ending = "json"
+file_ending = "xbrl"
 
 [pipeline]
 group = { en = "company and year", es = "empresa y año" }
@@ -49,3 +49,15 @@ kind = "save"
 each = "report"
 name = { en = "Save", es = "Guardar" }
 detail = { en = "Writes the file unchanged, with its checksum. Only then can the next request go out.", es = "Escribe el archivo sin cambios, con su suma de verificación. Solo entonces puede salir la siguiente solicitud." }
+
+[[pipeline.steps]]
+kind = "read"
+each = "report"
+name = { en = "Read", es = "Leer" }
+detail = { en = "Reads the numbers of the saved file.", es = "Lee los números del archivo guardado." }
+
+[[pipeline.steps]]
+kind = "check"
+each = "report"
+name = { en = "Check", es = "Revisar" }
+detail = { en = "Compares each total with its lines, and the numbers with those of earlier reports. It only marks what does not agree.", es = "Compara cada total con sus líneas, y los números con los de reportes anteriores. Solo marca lo que no coincide." }

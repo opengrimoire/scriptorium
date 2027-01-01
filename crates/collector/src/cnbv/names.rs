@@ -170,7 +170,8 @@ impl<W: World> Visit<'_, W> {
     ///
     /// # Errors
     ///
-    /// Stops at the first answer that is not the expected file, and keeps that answer.
+    /// Fails during the pause after a refusal. Stops at the first answer that is not the expected file, and keeps
+    /// that answer.
     pub fn get(&mut self, list: &List, version: &str, mut tell: impl FnMut(&str)) -> Result<()> {
         let version = list.version(version)?;
         let program = self
@@ -178,6 +179,17 @@ impl<W: World> Visit<'_, W> {
             .client
             .as_deref()
             .ok_or_else(|| Error::form("the source")("it does not name the program"))?;
+        let refusals = self.records.refusals(SOURCE)?;
+        if let Some(until) = self
+            .definition
+            .pipeline
+            .paused_until(&refusals, self.world.now())
+        {
+            return Err(Error::Paused {
+                name: SOURCE.to_owned(),
+                until,
+            });
+        }
         let client = Client::new(&list.site, program, Some(CERTIFICATE))?;
         let missing: Vec<&Needed> = version.missing(self.folders).collect();
         for file in missing {
@@ -410,6 +422,11 @@ pub(super) mod tests {
             assert_eq!(site.heard().len(), 2);
             assert_eq!(list.count_missing(&folders, "v1").unwrap(), 2);
             assert_eq!(records.refusals(SOURCE).unwrap().len(), refusals);
+            if refusals > 0 {
+                let (again, _, _) = visit(&folders, &list);
+                assert!(matches!(again, Err(Error::Paused { .. })));
+                assert_eq!(site.heard().len(), 2, "nothing goes out in the pause");
+            }
             let kept = fs::read_dir(folders.unexpected().join(SOURCE))
                 .unwrap()
                 .next()

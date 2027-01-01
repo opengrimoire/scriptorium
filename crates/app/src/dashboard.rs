@@ -22,9 +22,10 @@ use crate::ui::{ROW, TOOLTIP_DELAY, TextStyles, icon, tooltip_with_title};
 /// Usual smallest width of a list. Without space for two, one goes below the other.
 const COLUMN: f32 = 280.0;
 /// The states, from the best one to the missing ones.
-const STATES: [CellState; 6] = [
+const STATES: [CellState; 7] = [
     CellState::Report(ReportState::Published),
     CellState::Report(ReportState::Checked),
+    CellState::Failed,
     CellState::Report(ReportState::Read),
     CellState::Report(ReportState::Saved),
     CellState::Report(ReportState::Available),
@@ -131,7 +132,10 @@ impl Coverage {
             .iter()
             .zip(self.counts)
             .filter(|(state, _)| {
-                matches!(state, CellState::Report(report) if *report != ReportState::Available)
+                !matches!(
+                    state,
+                    CellState::Report(ReportState::Available) | CellState::Absent
+                )
             })
             .map(|(_, count)| count)
             .sum()
@@ -515,7 +519,7 @@ mod tests {
         let grid = Grid::new(&catalog);
         let first = Coverage::of(&grid, 0, 2);
         // One company has no report in a quarter between two others.
-        assert_eq!(first.counts, [0, 4, 0, 1, 0, 1]);
+        assert_eq!(first.counts, [0, 4, 0, 0, 1, 0, 1]);
         assert_eq!((first.here(), first.total()), (5, 6));
         let second = Coverage::of(&grid, 1, 1);
         assert_eq!((second.here(), second.total()), (1, 3));

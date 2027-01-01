@@ -1,7 +1,7 @@
 //! The runs: the one of now, the old ones, and the log of each.
 
+use std::cmp::Reverse;
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::{
     App, Context, Entity, EventEmitter, Hsla, IntoElement, ParentElement, Render, Role,
@@ -11,16 +11,20 @@ use gpui::{
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use scriptorium_protocol::{
-    Ask, Catalog, Command, Entry, Event, FailureKind, Order, Reply, ReportKey, Run, RunId,
-    RunState, Source, StopReason, Target,
+    Ask, Catalog, Check, Command, Entry, Event, FailureKind, Order, Reply, Report, ReportKey, Run,
+    RunId, RunState, Source, StopReason, Target,
 };
 
 use crate::assets::Icon;
-use crate::language::{Language, REQUESTS, Texts, group, language, size, texts};
+use crate::language::{Language, REPORTS, REQUESTS, Texts, group, language, size, texts};
+use crate::live::{Advance, Count, Pause, Place, of_a_run, worked};
+use crate::pipelines::{Live, diagram};
 use crate::scroll::{Area, Scrollbar};
 use crate::store::Store;
 use crate::theme::{Theme, theme, u};
-use crate::ui::{Button, Look, ROW, TOOLTIP_DELAY, TextStyles, in_the_middle, warning};
+use crate::ui::{
+    Button, Look, ROW, TOOLTIP_DELAY, TextStyles, in_the_middle, keep_time, sentence, warning,
+};
 
 /// Width of the list of runs.
 const LIST: f32 = 248.0;
@@ -28,8 +32,10 @@ const LIST: f32 = 248.0;
 const CLOCK: f32 = 72.0;
 /// Width of the report of an entry.
 const TARGET: f32 = 150.0;
-/// Time between two looks at the clock while a run waits.
-const TICK: Duration = Duration::from_secs(1);
+/// Most reports that have a mark of their own in the progress. More of them share one bar with one fill.
+const MARKS: u32 = 10;
+/// Shortest mark of the step that stopped a run.
+const STOP_MARK: f32 = 4.0;
 
 /// Where the view wants to go.
 pub enum RunsEvent {
@@ -155,26 +161,20 @@ impl RunsView {
         }));
         cx.notify();
     }
-
-    /// Looks at the clock again soon, because a countdown is visible.
-    fn keep_time(&mut self, cx: &mut Context<Self>) {
-        if self.tick.is_none() {
-            self.tick = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(TICK).await;
-                // The view can be closed already.
-                let _ = this.update(cx, |this, cx| {
-                    this.tick = None;
-                    cx.notify();
-                });
-            }));
-        }
-    }
 }
 
-/// The report of a target, if it is here.
-fn report_of(catalog: &Catalog, source: &str, target: &Target) -> Option<ReportKey> {
+/// The report of a target that a run saved last. Without it, the first one of the quarter.
+fn report_of(catalog: &Catalog, source: &str, target: &Target, log: &[Entry]) -> Option<ReportKey> {
+    let place = |report: &Report| {
+        log.iter().rposition(|entry| {
+            matches!(&entry.event, Event::Saved { checksum, .. }
+                if report.checksum.as_ref() == Some(checksum))
+        })
+    };
     let company = catalog.company(source, &target.company)?;
-    let report = company.reports_of(target.quarter).next()?;
+    let report = company
+        .reports_of(target.quarter)
+        .min_by_key(|report| Reverse(place(report)))?;
     Some(ReportKey {
         source: source.to_owned(),
         company: company.id.clone(),
@@ -194,27 +194,30 @@ fn name_of(catalog: Option<&Catalog>, source: &str, target: &Target) -> String {
 fn tone(state: &RunState, colors: Theme) -> Hsla {
     match state {
         RunState::Requesting | RunState::Waiting { .. } | RunState::Resting { .. } => colors.select,
-        RunState::Review => colors.caution,
+        RunState::Review | RunState::Refused { .. } => colors.caution,
         RunState::Finished => colors.positive,
-        RunState::Stopped {
-            reason: StopReason::Person,
-        } => colors.text_2,
-        RunState::Stopped { .. } => colors.negative,
+        RunState::Stopped { reason } => stop_tone(*reason, colors),
     }
 }
 
-/// When the run asks again.
-fn until(state: &RunState) -> Option<Timestamp> {
-    match state {
-        RunState::Waiting { until } | RunState::Resting { until } => Some(*until),
-        RunState::Requesting | RunState::Review | RunState::Stopped { .. } | RunState::Finished => {
-            None
-        }
+/// The color of a stop. An unexpected answer only asks a person to look at it.
+fn stop_tone(reason: StopReason, colors: Theme) -> Hsla {
+    match reason {
+        StopReason::Person => colors.text_2,
+        StopReason::Unexpected => colors.caution,
+        StopReason::Refused
+        | StopReason::Connection
+        | StopReason::Disk
+        | StopReason::Interrupted => colors.negative,
     }
 }
 
-fn seconds_between(from: Timestamp, to: Timestamp) -> f64 {
-    (to.as_second() - from.as_second()).max(0) as f64
+/// Tells whether the run waits before a request.
+fn is_waiting(state: &RunState) -> bool {
+    matches!(
+        state,
+        RunState::Waiting { .. } | RunState::Resting { .. } | RunState::Refused { .. }
+    )
 }
 
 impl Render for RunsView {
@@ -227,14 +230,19 @@ impl Render for RunsView {
                 .child(texts.no_runs)
                 .into_any_element()]);
         };
-        if until(&run.state).is_some() {
-            self.keep_time(cx);
+        // A stopped run can continue, but not while the source has its pause after a refusal.
+        let pause = matches!(run.state, RunState::Stopped { .. })
+            .then(|| self.source(&run, cx))
+            .flatten()
+            .and_then(|source| Pause::of(source, Timestamp::now()));
+        if is_waiting(&run.state) || pause.is_some() {
+            keep_time(self, |this| &mut this.tick, cx);
         }
         div()
             .size_full()
             .flex()
             .child(self.list(run.id, cx))
-            .child(self.detail(&run, cx))
+            .child(self.detail(&run, pause, cx))
     }
 }
 
@@ -336,7 +344,12 @@ impl RunsView {
         )
     }
 
-    fn detail(&self, run: &Run, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn detail(
+        &self,
+        run: &Run,
+        pause: Option<Pause>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let colors = theme(cx);
         let texts = texts(cx);
         let language = language(cx);
@@ -346,9 +359,9 @@ impl RunsView {
         let current = run.current.as_ref().filter(|_| !run.state.is_over());
         let review = current
             .filter(|_| run.state == RunState::Review)
-            .and_then(|target| report_of(catalog.as_deref()?, &source, target));
+            .and_then(|target| report_of(catalog.as_deref()?, &source, target, &self.log));
         let detail = self.log.iter().rev().find_map(|entry| match &entry.event {
-            Event::Stopped { detail, .. } => detail.clone(),
+            Event::Stopped { detail, .. } => detail.as_deref().map(sentence),
             _ => None,
         });
         let interrupted = run.state
@@ -356,12 +369,34 @@ impl RunsView {
                 reason: StopReason::Interrupted,
             };
         let can_continue = matches!(run.state, RunState::Stopped { .. });
-        let countdown = until(&run.state)
-            .map(|until| language.duration(seconds_between(Timestamp::now(), until)));
-        let ended = run.ended.unwrap_or_else(Timestamp::now);
+        // The detail comes with the log. Its line keeps the place until then, so that the log does not jump.
+        let detail_is_late = self.log.is_empty()
+            && self.log_failure.is_none()
+            && matches!(run.state, RunState::Stopped { reason } if reason != StopReason::Person);
+        let count = Count::of(run, &self.log);
+        let left = self.time_left(run, &count, cx);
+        let current = self.source(run, cx).and_then(|source| {
+            let pipeline = of_a_run(&source.pipeline);
+            Advance::of(run, &count, &self.log, &pipeline, Timestamp::now())
+        });
+        let live = self.source(run, cx).map(|source| {
+            let live = Live {
+                place: Place::of(&self.log, &source.pipeline),
+                tone: tone(&run.state, colors),
+                laps: count.laps(&run.plan.groups),
+            };
+            diagram(source, Some(live), cx)
+        });
+        // A search is for several reports, so its entries have no name.
+        let now = self
+            .log
+            .last()
+            .filter(|_| !run.state.is_over())
+            .and_then(|entry| entry.target.as_ref())
+            .map(|target| name_of(catalog.as_deref(), &source, target));
         let facts = [
             self.source_name(run, cx),
-            language.duration(seconds_between(run.started, ended)),
+            language.duration(worked(run, &self.log, Timestamp::now())),
             language.count(u64::from(run.requests), &REQUESTS),
             size(run.bytes),
         ];
@@ -389,7 +424,6 @@ impl RunsView {
                                     .text_color(tone(&run.state, colors))
                                     .child(texts.run(&run.state)),
                             )
-                            .children(countdown.map(|time| div().title().numbers().child(time)))
                             .child(div().flex_1())
                             .children(review.map(|key| {
                                 Button::new("see", texts.report)
@@ -424,13 +458,14 @@ impl RunsView {
                                 bar.child(
                                     Button::new("continue", texts.continue_rest)
                                         .with_icon(Icon::Start)
+                                        .status(pause.map(|pause| pause.status(texts.paused)))
                                         .on_press(cx.listener(move |_, _, _, cx| {
                                             cx.emit(RunsEvent::Continue(id, order.clone()));
                                         })),
                                 )
                             }),
                     )
-                    .child(bar(run, texts, colors))
+                    .child(reports(run, &count, current, now, left, language, colors))
                     .child(
                         div()
                             .flex()
@@ -439,16 +474,7 @@ impl RunsView {
                             .note()
                             .numbers()
                             .text_color(colors.text_2)
-                            .children(facts)
-                            .children(
-                                current.map(|target| name_of(catalog.as_deref(), &source, target)),
-                            )
-                            .children(
-                                run.plan
-                                    .order
-                                    .continues
-                                    .map(|old| format!("{} {old}", texts.continues)),
-                            ),
+                            .children(facts),
                     )
                     .when(interrupted, |top| {
                         top.child(warning(texts.interrupted_help, cx))
@@ -458,12 +484,26 @@ impl RunsView {
                             .filter(|_| can_continue && !interrupted)
                             .map(|detail| warning(detail, cx)),
                     )
+                    .when(detail_is_late && !interrupted, |top| {
+                        top.child(warning(" ", cx).invisible())
+                    })
                     .children(
                         self.log_failure
                             .map(|kind| warning(texts.failure(kind), cx)),
                     ),
             )
+            .children(live.map(|live| div().flex_none().px(u(20.0)).pb(u(8.0)).child(live)))
             .child(self.log(run, cx))
+    }
+
+    /// The usual time for the reports that are left, in seconds. A run that is over has none.
+    fn time_left(&self, run: &Run, count: &Count, cx: &App) -> Option<f64> {
+        let source = self.source(run, cx).filter(|_| !run.state.is_over())?;
+        let groups = count.groups_left(&run.plan.groups);
+        let estimate = source
+            .pipeline
+            .estimate(&groups, run.plan.order.wait, source.since_rest);
+        (!groups.is_empty()).then_some(estimate.usual)
     }
 
     /// The log, with the newest entry first.
@@ -506,42 +546,106 @@ fn progress(run: &Run, texts: &Texts) -> String {
         "{} {} {}",
         group(u64::from(run.saved)),
         texts.of,
-        group(u64::from(run.plan.work.reports))
+        group(u64::from(run.plan.all()))
     )
 }
 
-/// How many reports the run saved.
-fn bar(run: &Run, texts: &Texts, colors: Theme) -> impl IntoElement + use<> {
-    let total = run.plan.work.reports.max(1);
+/// How many reports the run saved, the one of now, how many are left, and a mark for each one.
+fn reports(
+    run: &Run,
+    count: &Count,
+    current: Option<Advance>,
+    name: Option<String>,
+    time_left: Option<f64>,
+    language: Language,
+    colors: Theme,
+) -> impl IntoElement + use<> {
+    let texts = language.texts();
+    let ended = count.ended();
+    let saved = format!(
+        "{} {} {}",
+        group(u64::from(count.saved)),
+        texts.of,
+        language.count(u64::from(count.all), &REPORTS)
+    );
+    let left = (count.left() > 0).then(|| language.left(u64::from(count.left())));
+    let time = time_left.map(|time| format!("≈ {}", language.duration(time)));
+    let skipped = (count.skipped > 0)
+        .then(|| format!("{}: {}", texts.skipped, group(u64::from(count.skipped))));
     // The numbers are small.
     #[allow(clippy::cast_precision_loss)]
-    let part = (run.saved as f32 / total as f32).min(1.0);
+    let one = 1.0 / count.all.max(1) as f32;
+    let now = tone(&run.state, colors);
+    let filled = |part: f32, color: Hsla| {
+        div()
+            .flex_none()
+            .h_full()
+            .w(relative(part))
+            .rounded(u(3.0))
+            .bg(color)
+    };
+    // The report of now has the color of the saved ones. Only the step that stopped a run has another one.
+    let advance = |advance: Advance, of: f32| match advance.stopped {
+        None => vec![filled(advance.done * of, colors.ink)],
+        Some(end) => vec![
+            filled(advance.done * of, colors.ink),
+            filled((end - advance.done) * of, now).min_w(u(STOP_MARK)),
+        ],
+    };
+    let mark = || {
+        div()
+            .flex_1()
+            .h_full()
+            .flex()
+            .overflow_hidden()
+            .rounded(u(3.0))
+            .bg(colors.rule)
+    };
+    let marks = if count.all <= MARKS {
+        (0..count.all)
+            .map(|index| match current {
+                Some(current) if current.report == index => mark().children(advance(current, 1.0)),
+                _ if index < ended => mark().bg(colors.ink),
+                _ => mark(),
+            })
+            .collect()
+    } else {
+        // In a review, the report of now is one of the saved ones.
+        let before = current.map_or(ended, |current| current.report);
+        // One fill for all of them: the report of now is not a piece of its own, and a stop has no color here.
+        let done = before as f32 + current.map_or(0.0, |current| current.done);
+        vec![mark().child(filled(done * one, colors.ink))]
+    };
     div()
         .flex()
-        .items_center()
-        .gap(u(12.0))
-        .body()
+        .flex_col()
+        .gap(u(6.0))
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap(u(16.0))
+                .numbers()
+                .child(div().flex_none().section().child(saved))
+                .children(name.map(|name| div().min_w_0().truncate().body().child(name)))
+                .children(skipped.map(|text| div().body().text_color(colors.text_2).child(text)))
+                .child(div().flex_1())
+                .children(left.map(|text| div().section().child(text)))
+                .children(time.map(|text| div().body().text_color(colors.text_2).child(text))),
+        )
         .child(
             div()
                 .id("progress")
                 .role(Role::ProgressIndicator)
                 .aria_label(texts.saved)
                 .aria_min_numeric_value(0.0)
-                .aria_max_numeric_value(f64::from(total))
-                .aria_numeric_value(f64::from(run.saved))
-                .flex_1()
+                .aria_max_numeric_value(f64::from(count.all))
+                .aria_numeric_value(f64::from(count.saved))
                 .h(u(6.0))
-                .rounded(u(3.0))
-                .bg(colors.rule)
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(part))
-                        .rounded(u(3.0))
-                        .bg(colors.ink),
-                ),
+                .flex()
+                .gap(u(3.0))
+                .children(marks),
         )
-        .child(div().flex_none().numbers().child(progress(run, texts)))
 }
 
 /// What an entry says, and its detail.
@@ -559,7 +663,8 @@ fn describe(
     };
     match &entry.event {
         Event::Started => (texts.started.to_owned(), None),
-        Event::Waited { millis, rest } => {
+        Event::Continued => (texts.continued.to_owned(), None),
+        Event::Waited { millis, rest, .. } => {
             let verb = if *rest { texts.rested } else { texts.waited };
             (format!("{verb} {}", seconds(*millis)), None)
         }
@@ -585,12 +690,22 @@ fn describe(
             format!("{} {}", texts.saved, size(*bytes)),
             Some(path.clone()),
         ),
+        Event::Checked { check } => match check {
+            Check::Unread { reason } => (texts.unread.to_owned(), Some(sentence(reason))),
+            Check::Done {
+                passed,
+                failed,
+                changed,
+            } => (language.checks(*passed, *failed, *changed), None),
+        },
         Event::Skipped { kind } => (texts.skipped.to_owned(), Some(kind.clone())),
         Event::ReviewAsked => (texts.review_asked.to_owned(), None),
         Event::Accepted => (texts.accepted.to_owned(), None),
-        Event::Stopped { reason, detail } => {
-            (texts.stop_reason(*reason).to_owned(), detail.clone())
-        }
+        Event::Refused { detail } => (texts.refused.to_owned(), detail.as_deref().map(sentence)),
+        Event::Stopped { reason, detail } => (
+            texts.stop_reason(*reason).to_owned(),
+            detail.as_deref().map(sentence),
+        ),
         Event::Finished => (texts.finished.to_owned(), None),
     }
 }
@@ -614,8 +729,12 @@ fn line(
             reason: StopReason::Person,
             ..
         } => colors.text,
-        Event::Stopped { .. } => colors.negative,
+        Event::Stopped { reason, .. } => stop_tone(*reason, colors),
+        Event::Refused { .. } => colors.caution,
         Event::Waited { .. } => colors.text_2,
+        Event::Checked {
+            check: Check::Unread { .. } | Check::Done { failed: 1.., .. },
+        } => colors.caution,
         _ => colors.text,
     };
     let detail = detail.map(SharedString::from);
@@ -657,4 +776,42 @@ fn line(
             line.tooltip(move |_, cx| crate::ui::tooltip(detail.clone(), cx))
                 .tooltip_show_delay(TOOLTIP_DELAY)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::samples::catalog;
+
+    #[test]
+    fn the_review_shows_the_version_that_the_run_saved() {
+        let mut catalog = catalog();
+        let company = &mut catalog.regions[0].companies[0];
+        let first = company.reports[1].clone();
+        let mut second = first.clone();
+        second.id = "second".to_owned();
+        second.checksum = Some("of the second".to_owned());
+        company.reports.insert(2, second);
+        let target = Target {
+            company: company.id.clone(),
+            quarter: first.quarter,
+        };
+        let saved = Entry {
+            number: 1,
+            at: Timestamp::UNIX_EPOCH,
+            target: Some(target.clone()),
+            event: Event::Saved {
+                path: String::new(),
+                bytes: 0,
+                checksum: "of the second".to_owned(),
+            },
+        };
+        let report = |log: &[Entry]| {
+            report_of(&catalog, "first", &target, log)
+                .expect("a report")
+                .report
+        };
+        assert_eq!(report(&[saved]), "second");
+        assert_eq!(report(&[]), first.id);
+    }
 }

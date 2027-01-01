@@ -4,16 +4,18 @@ use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, IntoElement, ParentElement, Render, Role,
     Styled, Subscription, Task, Window, div, prelude::*,
 };
+use jiff::Timestamp;
 use scriptorium_protocol::{
-    Ask, Failure, FailureKind, Order, Plan, Practice, Reply, RunId, ScriptState, Seconds, Source,
-    Target, Wait,
+    Ask, Blocked, Failure, FailureKind, Order, Plan, Practice, Reply, RunId, ScriptState, Seconds,
+    Source, Target, Wait,
 };
 
 use crate::assets::Icon;
-use crate::language::{group, language, texts};
+use crate::language::{group, language, size, texts};
+use crate::live::Pause;
 use crate::store::Store;
 use crate::theme::{theme, u};
-use crate::ui::{Button, Look, TextStyles, checkbox, fact, help, icon, warning};
+use crate::ui::{Button, Look, TextStyles, checkbox, fact, help, icon, keep_time, warning};
 
 /// Seconds that one press of a stepper changes, for a source with long waits.
 const LONG_STEP: u32 = 5;
@@ -54,6 +56,8 @@ pub struct PlanView {
     stage: Stage,
     /// Why the last start did not work.
     refused: Option<FailureKind>,
+    /// Draws the view again while a countdown is visible.
+    tick: Option<Task<()>>,
     /// The keys stay here when a control disappears.
     focus: FocusHandle,
     _changes: Subscription,
@@ -74,6 +78,7 @@ impl PlanView {
             order: None,
             stage: Stage::Empty,
             refused: None,
+            tick: None,
             focus: cx.focus_handle(),
             _changes: changes,
         }
@@ -105,6 +110,7 @@ impl PlanView {
         let order = Order {
             wait,
             review: old.is_none_or(|order| order.review),
+            later_versions: old.is_some_and(|order| order.later_versions),
             // A practice of a problem continues without it.
             practice: practice.then(|| {
                 old.filter(|_| continues.is_none())
@@ -140,6 +146,11 @@ impl PlanView {
     /// Returns true if there is nothing to plan.
     pub fn is_empty(&self) -> bool {
         self.order.is_none()
+    }
+
+    /// The identifiers of the reports that a run would get.
+    pub fn reports(&self) -> &[String] {
+        self.plan().map_or(&[], |plan| &plan.reports)
     }
 
     /// Returns true if the person decides about a start, or if it is on its way.
@@ -326,43 +337,82 @@ impl Render for PlanView {
             return view.child(question(plan, *understood, &source, cx));
         }
         let plan = self.plan().cloned();
+        let now = Timestamp::now();
+        let blocked = plan.as_ref().and_then(|plan| plan.blocked_at(now));
+        // The pause after a refusal is in the button, so it has no line of its own.
+        let pause = match blocked {
+            Some(Blocked::Refused { until }) => Pause::until(&source.pipeline, until, now),
+            _ => None,
+        };
+        if pause.is_some() {
+            keep_time(self, |this| &mut this.tick, cx);
+        }
         let problem = match &self.stage {
             Stage::Failed(failure) => Some(texts.failure(failure.kind)),
-            _ => plan
-                .as_ref()
-                .and_then(|plan| plan.blocked)
+            _ => blocked
+                .filter(|_| pause.is_none())
                 .map(|blocked| texts.blocked(blocked)),
         };
-        let can_start = matches!(self.stage, Stage::Ready(_)) && problem.is_none();
+        let can_start =
+            matches!(self.stage, Stage::Ready(_)) && problem.is_none() && pause.is_none();
         let problem = problem.or_else(|| self.refused.map(|kind| texts.failure(kind)));
+        let tight = plan
+            .as_ref()
+            .is_some_and(may_not_fit)
+            .then_some(texts.may_not_fit);
         view.child(facts(plan.as_ref(), &source, cx))
             .child(waits(&order, &source, cx))
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(checkbox(
-                        "review",
-                        texts.review,
-                        order.review,
-                        cx.listener(|this, _, _, cx| {
-                            this.change(|order| order.review = !order.review, cx);
-                        }),
-                        cx,
-                    ))
-                    .child(help("review-help", texts.review_help, cx)),
+                    .flex_col()
+                    .child(
+                        option()
+                            .child(checkbox(
+                                "later-versions",
+                                texts.later_versions,
+                                order.later_versions,
+                                cx.listener(|this, _, _, cx| {
+                                    this.change(
+                                        |order| order.later_versions = !order.later_versions,
+                                        cx,
+                                    );
+                                }),
+                                cx,
+                            ))
+                            .child(help("later-versions-help", texts.later_versions_help, cx)),
+                    )
+                    .child(
+                        option()
+                            .child(checkbox(
+                                "review",
+                                texts.review,
+                                order.review,
+                                cx.listener(|this, _, _, cx| {
+                                    this.change(|order| order.review = !order.review, cx);
+                                }),
+                                cx,
+                            ))
+                            .child(help("review-help", texts.review_help, cx)),
+                    ),
             )
             .children(order.practice.map(|practice| results(practice, cx)))
-            .children(problem.map(|problem| warning(problem, cx)))
             .child(
                 Button::new("start", texts.start)
                     .with_icon(Icon::Start)
                     .look(Look::Main)
                     .disabled(!can_start)
+                    .status(pause.map(|pause| pause.status(texts.paused)))
                     .on_press(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
             )
+            // It comes with the plan, so it is below the controls and does not move them.
+            .children(problem.or(tight).map(|problem| warning(problem, cx)))
     }
+}
+
+/// The line of a choice and its help.
+fn option() -> gpui::Div {
+    div().flex().items_center().justify_between()
 }
 
 /// The question before a run starts. It takes the place of the plan.
@@ -382,6 +432,9 @@ fn question(
         .gap(u(16.0))
         .child(div().section().child(language.of(&source.name)))
         .child(facts(Some(plan), source, cx))
+        .when(may_not_fit(plan), |content| {
+            content.child(warning(texts.may_not_fit, cx))
+        })
         .child(
             div()
                 .flex()
@@ -435,7 +488,13 @@ fn question(
         )
 }
 
-/// What the plan gets, and how long it takes.
+/// Tells whether the plan may need more space than the disk has.
+fn may_not_fit(plan: &Plan) -> bool {
+    plan.size.is_some_and(|size| size.may_not_fit())
+}
+
+/// What the plan gets, how long it takes and its size. The rows are the same with and without a plan, so that nothing
+/// jumps.
 fn facts(plan: Option<&Plan>, source: &Source, cx: &App) -> impl IntoElement + use<> {
     let texts = texts(cx);
     let language = language(cx);
@@ -456,6 +515,26 @@ fn facts(plan: Option<&Plan>, source: &Source, cx: &App) -> impl IntoElement + u
             .child(format!("≈ {}", language.duration(time.usual)))
             .child(help("time-help", range, cx))
     });
+    let space = plan.map(|plan| {
+        let row = div().flex().items_center().gap(u(4.0));
+        let Some(space) = plan.size else {
+            return row
+                .child("–")
+                .child(help("size-help", texts.size_unknown, cx));
+        };
+        let room = space
+            .room
+            .map(|room| format!(" {} {}.", texts.size_room, size(room)));
+        let range = format!(
+            "{} – {}. {}{}",
+            size(space.least),
+            size(space.most),
+            texts.size_help,
+            room.unwrap_or_default()
+        );
+        row.child(format!("≈ {}", size(space.usual)))
+            .child(help("size-help", range, cx))
+    });
     div()
         .flex()
         .flex_col()
@@ -464,16 +543,18 @@ fn facts(plan: Option<&Plan>, source: &Source, cx: &App) -> impl IntoElement + u
             known(number(plan.map(|plan| plan.work.reports))),
             cx,
         ))
-        .children(
-            plan.filter(|plan| plan.already_here > 0)
-                .map(|plan| fact(texts.already_saved, group(u64::from(plan.already_here)), cx)),
-        )
+        .child(fact(
+            texts.already_saved,
+            known(number(plan.map(|plan| plan.already_here))),
+            cx,
+        ))
         .child(fact(
             texts.requests,
             known(number(estimate.map(|estimate| estimate.requests))),
             cx,
         ))
         .child(fact(texts.time, div().children(time), cx))
+        .child(fact(texts.size, div().children(space), cx))
 }
 
 /// The two ends of the wait.
@@ -579,7 +660,45 @@ fn results(now: Practice, cx: &mut Context<PlanView>) -> impl IntoElement + use<
 
 #[cfg(test)]
 mod tests {
+    use gpui::{TestAppContext, WindowAppearance};
+    use scriptorium_protocol::{PlanSize, RunState};
+
     use super::*;
+    use crate::language::Language;
+    use crate::samples;
+    use crate::theme::{Appearance, apply};
+    use crate::ui::tests::measure;
+
+    #[gpui::test]
+    fn the_plan_does_not_move_the_controls_when_it_arrives(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            apply(Appearance::Light, WindowAppearance::Light, cx);
+            cx.set_global(Language::En);
+        });
+        let cx = cx.add_empty_window();
+        let mut height = |already_here: Option<u32>, size: Option<PlanSize>| {
+            let catalog = samples::catalog();
+            let plan = already_here.map(|already_here| Plan {
+                already_here,
+                size,
+                ..samples::run(1, RunState::Finished).plan
+            });
+            measure(cx, move |cx| {
+                div().child(facts(plan.as_ref(), &catalog.sources[0], cx))
+            })
+            .height
+        };
+        let size = PlanSize {
+            least: 160_000_000,
+            usual: 320_000_000,
+            most: 480_000_000,
+            room: Some(400_000_000),
+        };
+        assert!(size.may_not_fit(), "the warning is not in the rows");
+        let waiting = height(None, None);
+        assert_eq!(height(Some(0), None), waiting);
+        assert_eq!(height(Some(1), Some(size)), waiting);
+    }
 
     const fn wait(from: u32, to: u32) -> Wait {
         Wait {

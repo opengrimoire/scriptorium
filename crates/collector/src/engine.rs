@@ -16,7 +16,7 @@ use crate::plan::{
     Group, Job, Prepared, file_path, full_path, is_full, left_to_wait, original_path, since_rest,
 };
 use crate::records::{File, Listing, Original, Pace, Records};
-use crate::{Error, Result};
+use crate::{Error, Result, check};
 
 /// Longest time between two looks at the commands of the person.
 const LOOK: Duration = Duration::from_secs(1);
@@ -70,6 +70,22 @@ pub trait Script {
 
     /// Runs when a file is complete and does not have its final name yet.
     fn naming_file(&mut self) {}
+
+    /// Gives what led to the last request, for example the form that it sent and the page that had this form. The engine
+    /// saves these files next to an answer that stops the run, so that a person can see the cause without another
+    /// request. They must not have anything that identifies a session.
+    fn evidence(&mut self) -> Vec<Evidence> {
+        Vec::new()
+    }
+}
+
+/// A file that helps a person to see why a request failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Evidence {
+    /// Name of the file.
+    pub name: &'static str,
+    /// Its content.
+    pub content: Vec<u8>,
 }
 
 /// What came back from a source.
@@ -83,6 +99,11 @@ pub struct Reaction {
     pub content: Vec<u8>,
     /// What is wrong, if something is.
     pub problem: Option<Problem>,
+    /// Tells whether a refusal can end by itself, so that one later try has sense. A site that asks for a login or
+    /// for a test for people does not change its answer.
+    pub passes: bool,
+    /// The seconds that the source asks us to wait before the next request, if the answer says it.
+    pub later: Option<u64>,
     /// What the source calls the document, if it is not a report that the script gets. The run goes on without it.
     pub other: Option<String>,
 }
@@ -92,7 +113,8 @@ pub struct Reaction {
 pub enum Inside {
     /// The report that the run wanted.
     Report,
-    /// A known document that is not a report. The run goes on.
+    /// A known document that is not the wanted report: another kind of document, or a report of another quarter.
+    /// The run goes on, and the person sees it in the log.
     Other(String),
     /// Something else that could be read. A person must see it, so the run stops. If the run continues later, it does
     /// not count as the report of the quarter.
@@ -153,6 +175,14 @@ impl World for RealWorld {
 /// Why the work ended early.
 #[derive(Debug)]
 enum Halt {
+    /// The source refused a request, and the refusal can end by itself. The run tries one time more after a long
+    /// wait, if it did not already.
+    Refused {
+        /// What the source answered.
+        problem: Problem,
+        /// The wait that the source asked for, in milliseconds.
+        asked: Option<u64>,
+    },
     /// The run stops, and the records say why.
     Stop(Problem),
     /// The document is not a report, so the run goes on with the next one.
@@ -165,7 +195,9 @@ impl From<Error> for Halt {
     fn from(error: Error) -> Self {
         let reason = match error {
             Error::File { .. } | Error::Records(_) => StopReason::Disk,
-            Error::Form { .. } | Error::NotFound(_) | Error::Busy(_) => StopReason::Unexpected,
+            Error::Form { .. } | Error::NotFound(_) | Error::Busy(_) | Error::Paused { .. } => {
+                StopReason::Unexpected
+            }
         };
         Self::Stop(Problem {
             reason,
@@ -183,6 +215,8 @@ pub struct Memory {
     is_open: bool,
     /// When the last rest of this run ended.
     rested: Option<Timestamp>,
+    /// Whether the run waited after a refusal and no report ended since then. Another refusal stops it.
+    tried_again: bool,
 }
 
 /// A run that works.
@@ -214,7 +248,7 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
     pub fn work(mut self) -> Result<()> {
         let (state, event) = match self.follow() {
             Ok(()) => (RunState::Finished, Event::Finished),
-            Err(Halt::Stop(problem)) => (
+            Err(Halt::Stop(problem) | Halt::Refused { problem, .. }) => (
                 RunState::Stopped {
                     reason: problem.reason,
                 },
@@ -236,13 +270,25 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
         for group in &prepared.groups {
             let mut searched = false;
             for (done, job) in group.jobs.iter().enumerate() {
-                self.make_ready(group, searched, group.jobs.len() - done)?;
-                searched = true;
-                let is_here = match self.report(group, job) {
-                    Ok(()) => true,
-                    Err(Halt::Skip) => false,
-                    Err(halt) => return Err(halt),
+                let is_here = loop {
+                    let ended = match self.make_ready(group, searched, group.jobs.len() - done) {
+                        Ok(()) => {
+                            searched = true;
+                            self.report(group, job)
+                        }
+                        Err(halt) => Err(halt),
+                    };
+                    match ended {
+                        Ok(()) => break true,
+                        Err(Halt::Skip) => break false,
+                        Err(Halt::Refused { problem, asked }) if !self.memory.tried_again => {
+                            self.try_later(&problem, asked, &job.target)?;
+                        }
+                        Err(halt) => return Err(halt),
+                    }
                 };
+                // A report ended, so the source answers us. The next refusal can wait again.
+                self.memory.tried_again = false;
                 left = left.saturating_sub(1);
                 if is_here && prepared.plan.order.review && left > 0 {
                     self.review(&job.target)?;
@@ -250,6 +296,41 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
             }
         }
         Ok(())
+    }
+
+    /// Waits a long time after a refusal that can end by itself, and records both. The run then asks again for the
+    /// report that it was on, from its first step. It does this one time: a refusal that comes before a report ends
+    /// stops the run. The wait is never shorter than the one that the source asked for.
+    fn try_later(&mut self, problem: &Problem, asked: Option<u64>, target: &Target) -> Step<()> {
+        let chosen = self
+            .world
+            .random(self.prepared.definition.pipeline.try_again)?;
+        let millis = u64::from(chosen).max(asked.unwrap_or_default());
+        let step = self.first_after_pause();
+        self.records.note_refusal(
+            self.run,
+            self.world.now(),
+            Some(target),
+            &problem.detail,
+            millis,
+            step,
+        )?;
+        self.power()?;
+        self.memory.tried_again = true;
+        self.sleep(millis)?;
+        self.memory.rested = Some(self.world.now());
+        self.memory.is_open = false;
+        Ok(())
+    }
+
+    /// The step that comes after a pause that ends the session: the first one of a session, or the first one of a
+    /// report if the source has no session.
+    fn first_after_pause(&self) -> Option<u16> {
+        let steps = &self.prepared.definition.pipeline.steps;
+        [Each::Session, Each::Report]
+            .into_iter()
+            .find_map(|each| steps.iter().position(|step| step.each == each))
+            .and_then(|step| u16::try_from(step).ok())
     }
 
     /// Makes sure that the source knows the search of a group. After a long pause, it opens a session and searches
@@ -275,7 +356,8 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
             };
             let since = since_rest(pipeline, self.pace()?, self.world.now());
             if pipeline.rests_before(since, next) {
-                self.rest(None)?;
+                // The rest ends the session, so its first step comes next.
+                self.rest(self.first_after_pause(), None)?;
             }
             if !self.memory.is_open {
                 self.steps(Each::Session, group, None)?;
@@ -351,7 +433,42 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
                         }));
                     }
                 }
+            } else if step.kind == StepKind::Check
+                && !step.elsewhere
+                && let Some(job) = job
+            {
+                self.check(job)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Compares the numbers of a report that was just saved. The report also becomes the earlier one of others.
+    fn check(&mut self, job: &Job) -> Step<()> {
+        let definition = &self.prepared.definition;
+        check::renew(
+            self.folders,
+            self.records,
+            definition,
+            Some(&job.target.company),
+        )?;
+        self.power()?;
+        let checks = self.records.checks(definition.id)?;
+        if let Some(checked) = checks
+            .into_iter()
+            .find(|checked| checked.report == job.report)
+        {
+            let event = Event::Checked {
+                check: checked.check,
+            };
+            self.records.note(
+                self.run,
+                self.world.now(),
+                Some(&job.target),
+                &RunState::Requesting,
+                Some(&event),
+            )?;
+            self.power()?;
         }
         Ok(())
     }
@@ -368,7 +485,7 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
             return Err(Error::form("the script")("a step asks for too much").into());
         }
         self.look(false)?;
-        let since = self.wait(step.wait_times, target)?;
+        let since = self.wait(number, step.wait_times, target)?;
         if is_full(self.folders, self.settings) {
             return Err(Halt::Stop(Problem {
                 reason: StopReason::Disk,
@@ -403,7 +520,18 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
             self.power()?;
         }
         if let Some(problem) = reaction.problem.take() {
-            return Err(Halt::Stop(self.keep(problem, &address, &reaction)));
+            let problem = self.keep(problem, &address, &reaction);
+            let asked = reaction.later.map(|seconds| seconds.saturating_mul(1000));
+            let longest = u64::from(definition.pipeline.try_again.to.as_millis());
+            // A source that asks for more than our longest wait gets no try from the run.
+            let can_wait = asked.is_none_or(|millis| millis <= longest);
+            return Err(
+                if reaction.passes && can_wait && problem.reason == StopReason::Refused {
+                    Halt::Refused { problem, asked }
+                } else {
+                    Halt::Stop(problem)
+                },
+            );
         }
         if let (Some(kind), Some(job)) = (reaction.other.take(), call.job) {
             return Err(self.leave_out(job, kind)?);
@@ -424,19 +552,31 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
         Ok(Halt::Skip)
     }
 
-    /// Saves an answer that the script does not accept, so that a person can see it without another request.
-    fn keep(&self, mut problem: Problem, address: &str, reaction: &Reaction) -> Problem {
+    /// Saves an answer that the script does not accept, with what led to it, so that a person can see it without
+    /// another request.
+    fn keep(&mut self, mut problem: Problem, address: &str, reaction: &Reaction) -> Problem {
         let Some(status) = reaction.status else {
             return problem;
         };
-        let folder = self
-            .folders
-            .unexpected()
-            .join(self.prepared.definition.id)
-            .join(self.run.to_string());
+        // A run can meet more than one problem: it tries again after a refusal, and a person can continue it. Each
+        // problem has its own folder, so nothing is written twice.
+        let source = self.folders.unexpected().join(self.prepared.definition.id);
+        let folder = (1_u32..)
+            .map(|stop| match stop {
+                1 => source.join(self.run.to_string()),
+                _ => source.join(format!("{}-{stop}", self.run)),
+            })
+            .find(|folder| !folder.exists())
+            .unwrap_or_else(|| source.join(self.run.to_string()));
         let head = format!("{address}\n{status}\n{}", reaction.headers);
+        let evidence = self.script.evidence();
         let kept = write_new(&folder.join("answer"), &reaction.content, || Ok(()))
-            .and_then(|()| write_new(&folder.join("headers.txt"), head.as_bytes(), || Ok(())));
+            .and_then(|()| write_new(&folder.join("headers.txt"), head.as_bytes(), || Ok(())))
+            .and_then(|()| {
+                evidence.iter().try_for_each(|file| {
+                    write_new(&folder.join(file.name), &file.content, || Ok(()))
+                })
+            });
         if let Err::<(), Error>(error) = kept {
             problem.detail = format!("{} ({error})", problem.detail);
         }
@@ -456,10 +596,10 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
     }
 
     /// Takes a long pause. The usual wait comes after it.
-    fn rest(&mut self, target: Option<&Target>) -> Step<()> {
+    fn rest(&mut self, step: Option<u16>, target: Option<&Target>) -> Step<()> {
         if let Some(rest) = self.prepared.definition.pipeline.rest {
             let millis = u64::from(self.world.random(rest.wait)?);
-            self.pause(millis, true, target)?;
+            self.pause(millis, true, step, target)?;
             self.memory.rested = Some(self.world.now());
             self.memory.is_open = false;
         }
@@ -467,10 +607,10 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
     }
 
     /// Waits until the next request can go out. Returns the requests since the last rest.
-    fn wait(&mut self, times: u32, target: Option<&Target>) -> Step<u32> {
+    fn wait(&mut self, step: u16, times: u32, target: Option<&Target>) -> Step<u32> {
         let pipeline = &self.prepared.definition.pipeline;
         if pipeline.rests_before(since_rest(pipeline, self.pace()?, self.world.now()), 1) {
-            self.rest(target)?;
+            self.rest(Some(step), target)?;
         }
         let pace = self.pace()?;
         let since = since_rest(pipeline, pace, self.world.now());
@@ -478,16 +618,21 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
         let wait = Seconds::millis(self.world.random(wait)?);
         let left = left_to_wait(pace, wait, times, self.world.now());
         if left > 0 {
-            self.pause(left, false, target)?;
+            self.pause(left, false, Some(step), target)?;
         }
         Ok(since)
     }
 
-    fn pause(&mut self, millis: u64, rest: bool, target: Option<&Target>) -> Step<()> {
+    fn pause(
+        &mut self,
+        millis: u64,
+        rest: bool,
+        step: Option<u16>,
+        target: Option<&Target>,
+    ) -> Step<()> {
         let now = self.world.now();
-        let mut left = Duration::from_millis(millis);
         let until = now
-            .checked_add(left)
+            .checked_add(Duration::from_millis(millis))
             .map_err(Error::form("the end of a wait"))?;
         let state = if rest {
             RunState::Resting { until }
@@ -499,9 +644,15 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
             now,
             target,
             &state,
-            Some(&Event::Waited { millis, rest }),
+            Some(&Event::Waited { millis, rest, step }),
         )?;
         self.power()?;
+        self.sleep(millis)
+    }
+
+    /// Lets a time pass, and looks at the commands of the person during it.
+    fn sleep(&mut self, millis: u64) -> Step<()> {
+        let mut left = Duration::from_millis(millis);
         // It counts the time that passed, not the clock, because the system can correct the clock.
         while !left.is_zero() {
             self.look(false)?;

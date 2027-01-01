@@ -3,11 +3,15 @@
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
+use crate::PlacedFinding;
+
 /// The sections of a report, without their numbers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sections {
     /// The sections, in the order of the report.
     pub sections: Vec<Section>,
+    /// The first numbers that do not agree with others, if a check found any.
+    pub findings: Vec<PlacedFinding>,
 }
 
 /// A section of a report, for example its balance sheet.
@@ -62,10 +66,12 @@ pub struct Row {
     pub tag: String,
     /// Level under other rows.
     pub depth: u16,
-    /// Tells whether the row has no numbers of its own.
+    /// Tells whether the row has no values of its own.
     pub heading: bool,
     /// Tells whether the company shows the row as a total.
     pub total: bool,
+    /// Tells whether the numbers are of a part of the company, and not of the whole company.
+    pub part: bool,
     /// One value for each period. An empty one means that the section does not report it.
     pub values: Vec<Option<Value>>,
 }
@@ -77,6 +83,16 @@ pub struct Value {
     pub text: String,
     /// Tells whether the text is a number.
     pub numeric: bool,
+    /// Number of the fact, if its text is too long for a table. Then the words are only its start.
+    pub whole: Option<usize>,
     /// Unit in the file, for example `USD`.
     pub unit: Option<String>,
+}
+
+impl Value {
+    /// Tells whether the company has a place for a text and left it empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.whole.is_none()
+    }
 }

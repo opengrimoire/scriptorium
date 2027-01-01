@@ -3,7 +3,7 @@
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::{Estimate, Pipeline, Quarter, SourceId, Wait, Work};
+use crate::{Check, Estimate, Pipeline, Quarter, SourceId, Wait, Work};
 
 /// Number of an execution. It never changes and is never used again.
 pub type RunId = i64;
@@ -19,7 +19,10 @@ pub struct Order {
     pub wait: Wait,
     /// Tells whether the run waits for a person after each report.
     pub review: bool,
-    /// The stopped run that this one continues.
+    /// Tells whether the run also gets the later versions of each quarter. An order of an older version does not say it.
+    #[serde(default)]
+    pub later_versions: bool,
+    /// The stopped run that goes on with this order. It keeps its number and its log.
     pub continues: Option<RunId>,
     /// What a practice run meets. A real run has none.
     pub practice: Option<Practice>,
@@ -59,10 +62,20 @@ pub struct Plan {
     /// Reports of each group, in the order of the run. A plan of an older version does not say it.
     #[serde(default)]
     pub groups: Vec<u32>,
+    /// Reports that the run gets, by their identifiers at the source. A plan of an older version does not say it.
+    #[serde(default)]
+    pub reports: Vec<String>,
+    /// Reports that the run saved or left out before a person continued it. A plan of an older version does not
+    /// say it.
+    #[serde(default)]
+    pub earlier: u32,
     /// Requests since the last rest, before this run.
     pub since_rest: u32,
     /// Reports that are here already, which the run does not ask for again.
     pub already_here: u32,
+    /// Space that the reports need. It is missing if too few reports are here to know it.
+    #[serde(default)]
+    pub size: Option<PlanSize>,
     /// Fingerprint of the plan. The collector starts only the plan that it made.
     pub fingerprint: String,
     /// Why the run cannot start, if it cannot.
@@ -70,6 +83,12 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Returns all the reports of the run: the ones of before it continued, and the ones of this plan.
+    #[must_use]
+    pub fn all(&self) -> u32 {
+        self.earlier.saturating_add(self.work.reports)
+    }
+
     /// Estimates the plan.
     #[must_use]
     pub fn estimate(&self, pipeline: &Pipeline) -> Estimate {
@@ -81,6 +100,36 @@ impl Plan {
             &self.groups
         };
         pipeline.estimate(groups, self.order.wait, self.since_rest)
+    }
+
+    /// Returns why the work cannot start at `now`. A pause after a refusal ends by itself, so an old plan does not
+    /// keep it. The collector checks again when the run starts.
+    #[must_use]
+    pub fn blocked_at(&self, now: Timestamp) -> Option<Blocked> {
+        self.blocked
+            .filter(|blocked| !matches!(blocked, Blocked::Refused { until } if *until <= now))
+    }
+}
+
+/// About how much space the reports of a plan need. It comes from the sizes of the reports that are here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanSize {
+    /// The low end of the range, in bytes.
+    pub least: u64,
+    /// The most likely size, in bytes.
+    pub usual: u64,
+    /// The high end of the range, in bytes.
+    pub most: u64,
+    /// Bytes that a run can use before it stops, if the system tells the free space.
+    pub room: Option<u64>,
+}
+
+impl PlanSize {
+    /// Tells whether the disk may not have enough space. It uses the high end, because a warning costs less than a
+    /// run that stops.
+    #[must_use]
+    pub fn may_not_fit(&self) -> bool {
+        self.room.is_some_and(|room| self.most > room)
     }
 }
 
@@ -96,6 +145,11 @@ pub enum Blocked {
     Busy,
     /// All the reports are here.
     NothingToGet,
+    /// The source refused us a short time ago. A person can start a run after this moment.
+    Refused {
+        /// When the pause ends.
+        until: Timestamp,
+    },
     /// The disk does not have enough free space.
     DiskFull,
 }
@@ -116,9 +170,14 @@ pub enum RunState {
         /// When the pause ends.
         until: Timestamp,
     },
+    /// The source refused a request. The run waits, and then it tries one time more.
+    Refused {
+        /// When the wait ends.
+        until: Timestamp,
+    },
     /// A person must look at the last report.
     Review,
-    /// It ended before its plan was complete. It never starts again: a new run continues it.
+    /// It stopped before its plan was complete. A person can continue it.
     Stopped {
         /// Why it ended.
         reason: StopReason,
@@ -195,12 +254,23 @@ pub struct Entry {
 pub enum Event {
     /// The run started.
     Started,
+    /// A person continued the run after a stop. The plan of the run is the work that was left.
+    Continued,
     /// A wait started.
     Waited {
         /// Length in milliseconds.
         millis: u64,
         /// Tells whether it is a long pause.
         rest: bool,
+        /// Position of the step that comes after it. The log of an older collector does not say it.
+        #[serde(default)]
+        step: Option<u16>,
+    },
+    /// The source refused a request. The run does not stop: a long wait comes next, and then it tries one time more.
+    /// Only a second refusal, before any report ends, stops the run.
+    Refused {
+        /// Technical detail, if there is any.
+        detail: Option<String>,
     },
     /// A request is about to go out. It is written first, so a power cut cannot hide a request.
     Request {
@@ -227,10 +297,15 @@ pub enum Event {
         /// SHA-256 of the file.
         checksum: String,
     },
-    /// The source has another document in this place, so there is nothing to save.
+    /// The file is not the report that the run wanted, so it does not count as the report of the quarter.
     Skipped {
-        /// What the source calls the document.
+        /// What the file is.
         kind: String,
+    },
+    /// The numbers of the report were read and compared. The run goes on, also if some do not agree.
+    Checked {
+        /// What the checks gave.
+        check: Check,
     },
     /// The run waits for a person.
     ReviewAsked,

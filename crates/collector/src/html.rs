@@ -57,6 +57,74 @@ pub fn tags<'a>(page: &'a str, name: &str) -> impl Iterator<Item = Tag<'a>> {
     })
 }
 
+/// A part of a page.
+#[derive(Clone, Debug)]
+pub enum Piece<'a> {
+    /// Words between two tags, not decoded.
+    Words(&'a str),
+    /// An opening tag, with its name in small letters.
+    Start(String, Tag<'a>),
+    /// A closing tag, with its name in small letters.
+    End(String),
+}
+
+/// Divides a page into its tags and its words. Comments are left out, and a sign that starts no tag is a word.
+pub fn pieces(page: &str) -> impl Iterator<Item = Piece<'_>> {
+    let mut rest = page;
+    iter::from_fn(move || {
+        loop {
+            if rest.is_empty() {
+                return None;
+            }
+            let Some(after) = rest.strip_prefix('<') else {
+                let (words, next) = rest.split_at(rest.find('<').unwrap_or(rest.len()));
+                rest = next;
+                return Some(Piece::Words(words));
+            };
+            if let Some(comment) = after.strip_prefix("!--") {
+                rest = comment.split_once("-->").map_or("", |(_, next)| next);
+                continue;
+            }
+            let (inside, closes) = match after.strip_prefix('/') {
+                Some(inside) => (inside, true),
+                None => (after, false),
+            };
+            let is_tag = inside.starts_with(|next: char| next.is_ascii_alphabetic());
+            // A browser also reads nothing in a closing tag with a damaged name.
+            if !is_tag && !after.starts_with(['!', '?', '/']) {
+                rest = after;
+                return Some(Piece::Words("<"));
+            }
+            let Some(end) = end_of_tag(inside) else {
+                rest = "";
+                continue;
+            };
+            rest = &inside[end + 1..];
+            if !is_tag {
+                continue;
+            }
+            let inside = &inside[..end];
+            let (name, inside) = inside.split_at(
+                inside
+                    .find(|next: char| next.is_ascii_whitespace() || next == '/')
+                    .unwrap_or(inside.len()),
+            );
+            let name = name.to_ascii_lowercase();
+            return Some(if closes {
+                Piece::End(name)
+            } else {
+                Piece::Start(
+                    name,
+                    Tag {
+                        inside,
+                        after: rest,
+                    },
+                )
+            });
+        }
+    })
+}
+
 /// Finds the end of a tag. A sign inside quotes does not end it.
 fn end_of_tag(inside: &str) -> Option<usize> {
     let mut quote = None;
@@ -177,6 +245,50 @@ fn character(name: &str) -> Option<char> {
         "apos" => '\'',
         "nbsp" => '\u{a0}',
         "hellip" => '…',
+        "aacute" => 'á',
+        "eacute" => 'é',
+        "iacute" => 'í',
+        "oacute" => 'ó',
+        "uacute" => 'ú',
+        "uuml" => 'ü',
+        "ntilde" => 'ñ',
+        "Aacute" => 'Á',
+        "Eacute" => 'É',
+        "Iacute" => 'Í',
+        "Oacute" => 'Ó',
+        "Uacute" => 'Ú',
+        "Uuml" => 'Ü',
+        "Ntilde" => 'Ñ',
+        "iexcl" => '¡',
+        "iquest" => '¿',
+        "ordf" => 'ª',
+        "ordm" => 'º',
+        "deg" => '°',
+        "ldquo" => '“',
+        "rdquo" => '”',
+        "lsquo" => '‘',
+        "rsquo" => '’',
+        "laquo" => '«',
+        "raquo" => '»',
+        "ndash" => '–',
+        "mdash" => '—',
+        "minus" => '−',
+        "bull" => '•',
+        "middot" => '·',
+        "sect" => '§',
+        "euro" => '€',
+        "pound" => '£',
+        "cent" => '¢',
+        "copy" => '©',
+        "reg" => '®',
+        "trade" => '™',
+        "times" => '×',
+        "frac12" => '½',
+        "frac14" => '¼',
+        "frac34" => '¾',
+        "ensp" => '\u{2002}',
+        "emsp" => '\u{2003}',
+        "thinsp" => '\u{2009}',
         _ => return None,
     })
 }

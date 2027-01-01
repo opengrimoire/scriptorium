@@ -54,7 +54,11 @@ pub fn notices(seen: Option<&Seen>, before: &[Run], now: &[Run]) -> (Vec<Notice>
                     reason: StopReason::Person,
                 } => return None,
                 RunState::Stopped { reason } => NoticeKind::Stopped(reason),
-                RunState::Requesting | RunState::Waiting { .. } | RunState::Resting { .. } => {
+                // The run goes on after a refusal, so it is not news yet.
+                RunState::Requesting
+                | RunState::Waiting { .. }
+                | RunState::Resting { .. }
+                | RunState::Refused { .. } => {
                     return None;
                 }
             };
@@ -62,7 +66,7 @@ pub fn notices(seen: Option<&Seen>, before: &[Run], now: &[Run]) -> (Vec<Notice>
                 run: run.id,
                 kind,
                 saved: run.saved,
-                of: run.plan.work.reports,
+                of: run.plan.all(),
             })
         })
         .collect();

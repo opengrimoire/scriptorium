@@ -1,0 +1,258 @@
+# The sums that a report of CNBV must meet. The form is the same for all companies, so this list is for all of them.
+#
+# They come from the form itself: each total is under its lines, and the name of each line says if it adds or subtracts.
+# A line that a version of the form does not have counts as nothing. The names are the ones of the taxonomy.
+
+# Both sides of the balance sheet.
+balance = { assets = "Assets", others = "EquityAndLiabilities" }
+
+[[sums]]
+total = "CurrentAssetsOtherThanAssetsOrDisposalGroupsClassifiedAsHeldForSaleOrAsHeldForDistributionToOwners"
+add = [
+    "CashAndCashEquivalents",
+    "TradeAndOtherCurrentReceivables",
+    "CurrentTaxAssetsCurrent",
+    "OtherCurrentFinancialAssets",
+    "Inventories",
+    "CurrentBiologicalAssets",
+    "OtherCurrentNonfinancialAssets",
+]
+
+[[sums]]
+total = "CurrentAssets"
+add = [
+    "CurrentAssetsOtherThanAssetsOrDisposalGroupsClassifiedAsHeldForSaleOrAsHeldForDistributionToOwners",
+    "NoncurrentAssetsOrDisposalGroupsClassifiedAsHeldForSaleOrAsHeldForDistributionToOwners",
+]
+
+[[sums]]
+total = "NoncurrentAssets"
+add = [
+    "NoncurrentReceivables",
+    "CurrentTaxAssetsNoncurrent",
+    "NoncurrentInventories",
+    "NoncurrentBiologicalAssets",
+    "OtherNoncurrentFinancialAssets",
+    "InvestmentAccountedForUsingEquityMethod",
+    "InvestmentsInSubsidiariesJointVenturesAndAssociates",
+    "PropertyPlantAndEquipment",
+    "InvestmentProperty",
+    "RightofuseAssetsThatDoNotMeetDefinitionOfInvestmentProperty",
+    "Goodwill",
+    "IntangibleAssetsOtherThanGoodwill",
+    "DeferredTaxAssets",
+    "OtherNoncurrentNonfinancialAssets",
+]
+
+[[sums]]
+total = "Assets"
+add = ["CurrentAssets", "NoncurrentAssets"]
+
+[[sums]]
+total = "CurrentProvisions"
+add = ["CurrentProvisionsForEmployeeBenefits", "OtherShorttermProvisions"]
+
+[[sums]]
+total = "CurrentLiabilitiesOtherThanLiabilitiesIncludedInDisposalGroupsClassifiedAsHeldForSale"
+add = [
+    "TradeAndOtherCurrentPayables",
+    "CurrentTaxLiabilitiesCurrent",
+    "OtherCurrentFinancialLiabilities",
+    "CurrentLeaseLiabilities",
+    "OtherCurrentNonfinancialLiabilities",
+    "CurrentProvisions",
+]
+
+[[sums]]
+total = "CurrentLiabilities"
+add = [
+    "CurrentLiabilitiesOtherThanLiabilitiesIncludedInDisposalGroupsClassifiedAsHeldForSale",
+    "LiabilitiesIncludedInDisposalGroupsClassifiedAsHeldForSale",
+]
+
+[[sums]]
+total = "NoncurrentProvisions"
+add = ["NoncurrentProvisionsForEmployeeBenefits", "OtherLongtermProvisions"]
+
+[[sums]]
+total = "NoncurrentLiabilities"
+add = [
+    "NoncurrentPayables",
+    "CurrentTaxLiabilitiesNoncurrent",
+    "OtherNoncurrentFinancialLiabilities",
+    "NoncurrentLeaseLiabilities",
+    "OtherNoncurrentNonfinancialLiabilities",
+    "NoncurrentProvisions",
+    "DeferredTaxLiabilities",
+]
+
+[[sums]]
+total = "Liabilities"
+add = ["CurrentLiabilities", "NoncurrentLiabilities"]
+
+[[sums]]
+total = "EquityAttributableToOwnersOfParent"
+add = ["IssuedCapital", "SharePremium", "RetainedEarnings", "OtherReserves"]
+subtract = ["TreasuryShares"]
+
+[[sums]]
+total = "Equity"
+add = ["EquityAttributableToOwnersOfParent", "NoncontrollingInterests"]
+
+[[sums]]
+total = "EquityAndLiabilities"
+add = ["Liabilities", "Equity"]
+
+[[sums]]
+total = "GrossProfit"
+add = ["Revenue"]
+subtract = ["CostOfSales"]
+
+[[sums]]
+total = "ProfitLossFromOperatingActivities"
+add = ["GrossProfit", "OtherIncome"]
+subtract = ["DistributionCosts", "AdministrativeExpense", "OtherExpenseByFunction"]
+
+[[sums]]
+total = "ProfitLossBeforeTax"
+add = [
+    "ProfitLossFromOperatingActivities",
+    "FinanceIncome",
+    "ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod",
+]
+subtract = ["FinanceCosts"]
+
+[[sums]]
+total = "ProfitLossFromContinuingOperations"
+add = ["ProfitLossBeforeTax"]
+subtract = ["IncomeTaxExpenseContinuingOperations"]
+
+[[sums]]
+total = "ProfitLoss"
+add = ["ProfitLossFromContinuingOperations", "ProfitLossFromDiscontinuedOperations"]
+
+[[sums]]
+total = "ProfitLoss"
+add = ["ProfitLossAttributableToOwnersOfParent", "ProfitLossAttributableToNoncontrollingInterests"]
+
+[[sums]]
+total = "AdjustmentsForReconcileProfitLoss"
+add = [
+    "OperacionesDiscontinuas",
+    "AdjustmentsForIncomeTaxExpense",
+    "AdjustmentsForFinanceCosts",
+    "AdjustmentsForDepreciationAndAmortisationExpense",
+    "AdjustmentsForImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss",
+    "AdjustmentsForProvisions",
+    "AdjustmentsForUnrealisedForeignExchangeLossesGains",
+    "AdjustmentsForSharebasedPayments",
+    "AdjustmentsForFairValueGainsLosses",
+    "AdjustmentsForLossesGainsOnDisposalOfNoncurrentAssets",
+    "ParticipacionEnAsociadasYNegociosConjuntos",
+    "AdjustmentsForDecreaseIncreaseInInventories",
+    "AdjustmentsForDecreaseIncreaseInTradeAccountReceivable",
+    "AdjustmentsForDecreaseIncreaseInOtherOperatingReceivables",
+    "AdjustmentsForIncreaseDecreaseInTradeAccountPayable",
+    "AdjustmentsForIncreaseDecreaseInOtherOperatingPayables",
+    "OtherAdjustmentsForNoncashItems",
+    "OtherAdjustmentsForWhichCashEffectsAreInvestingOrFinancingCashFlow",
+    "AjusteLinealDeIngresosPorArrendamientos",
+    "AmortizacionDeComisionesPorArrendamiento",
+    "AjustePorValorDeLasPropiedades",
+    "OtherAdjustmentsToReconcileProfitLoss",
+]
+subtract = ["AdjustmentsForUndistributedProfitsOfAssociates"]
+
+[[sums]]
+total = "CashFlowsFromUsedInOperations"
+add = ["ProfitLoss", "AdjustmentsForReconcileProfitLoss"]
+
+# The form writes the taxes that a company pays as a positive number.
+[[sums]]
+total = "CashFlowsFromUsedInOperatingActivities"
+add = [
+    "CashFlowsFromUsedInOperations",
+    "DividendsReceivedClassifiedAsOperatingActivities",
+    "InterestReceivedClassifiedAsOperatingActivities",
+    "OtherInflowsOutflowsOfCashClassifiedAsOperatingActivities",
+]
+subtract = [
+    "DividendsPaidClassifiedAsOperatingActivities",
+    "InterestPaidClassifiedAsOperatingActivities",
+    "IncomeTaxesPaidRefundClassifiedAsOperatingActivities",
+]
+
+[[sums]]
+total = "CashFlowsFromUsedInInvestingActivities"
+add = [
+    "CashFlowsFromLosingControlOfSubsidiariesOrOtherBusinessesClassifiedAsInvestingActivities",
+    "OtherCashReceiptsFromSalesOfEquityOrDebtInstrumentsOfOtherEntitiesClassifiedAsInvestingActivities",
+    "OtherCashReceiptsFromSalesOfInterestsInJointVenturesClassifiedAsInvestingActivities",
+    "ProceedsFromSalesOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",
+    "ProceedsFromSalesOfIntangibleAssetsClassifiedAsInvestingActivities",
+    "ProceedsFromOtherLongtermAssetsClassifiedAsInvestingActivities",
+    "ProceedsFromGovernmentGrantsClassifiedAsInvestingActivities",
+    "CashReceiptsFromRepaymentOfAdvancesAndLoansMadeToOtherPartiesClassifiedAsInvestingActivities",
+    "CashReceiptsFromFutureContractsForwardContractsOptionContractsAndSwapContractsClassifiedAsInvestingActivities",
+    "DividendsReceivedClassifiedAsInvestingActivities",
+    "InterestReceivedClassifiedAsInvestingActivities",
+    "OtherInflowsOutflowsOfCashClassifiedAsInvestingActivities",
+]
+subtract = [
+    "CashFlowsUsedInObtainingControlOfSubsidiariesOrOtherBusinessesClassifiedAsInvestingActivities",
+    "OtherCashPaymentsToAcquireEquityOrDebtInstrumentsOfOtherEntitiesClassifiedAsInvestingActivities",
+    "OtherCashPaymentsToAcquireInterestsInJointVenturesClassifiedAsInvestingActivities",
+    "PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",
+    "PurchaseOfIntangibleAssetsClassifiedAsInvestingActivities",
+    "PurchaseOfOtherLongtermAssetsClassifiedAsInvestingActivities",
+    "CashAdvancesAndLoansMadeToOtherPartiesClassifiedAsInvestingActivities",
+    "CashPaymentsForFutureContractsForwardContractsOptionContractsAndSwapContractsClassifiedAsInvestingActivities",
+    "InterestPaidClassifiedAsInvestingActivities",
+    "IncomeTaxesPaidRefundClassifiedAsInvestingActivities",
+]
+
+[[sums]]
+total = "CashFlowsFromUsedInFinancingActivities"
+add = [
+    "ProceedsFromChangesInOwnershipInterestsInSubsidiaries",
+    "ProceedsFromIssuingShares",
+    "ProceedsFromIssuingOtherEquityInstruments",
+    "ProceedsFromBorrowingsClassifiedAsFinancingActivities",
+    "ProceedsFromGovernmentGrantsClassifiedAsFinancingActivities",
+    "OtherInflowsOutflowsOfCashClassifiedAsFinancingActivities",
+]
+subtract = [
+    "PaymentsFromChangesInOwnershipInterestsInSubsidiaries",
+    "PaymentsToAcquireOrRedeemEntitysShares",
+    "PaymentsOfOtherEquityInstruments",
+    "RepaymentsOfBorrowingsClassifiedAsFinancingActivities",
+    "PaymentsOfFinanceLeaseLiabilitiesClassifiedAsFinancingActivities",
+    "PaymentsOfLeaseLiabilitiesClassifiedAsFinancingActivities",
+    "DividendsPaidClassifiedAsFinancingActivities",
+    "InterestPaidClassifiedAsFinancingActivities",
+    "IncomeTaxesPaidRefundClassifiedAsFinancingActivities",
+]
+
+[[sums]]
+total = "IncreaseDecreaseInCashAndCashEquivalentsBeforeEffectOfExchangeRateChanges"
+add = [
+    "CashFlowsFromUsedInOperatingActivities",
+    "CashFlowsFromUsedInInvestingActivities",
+    "CashFlowsFromUsedInFinancingActivities",
+]
+
+[[sums]]
+total = "IncreaseDecreaseInCashAndCashEquivalents"
+add = [
+    "IncreaseDecreaseInCashAndCashEquivalentsBeforeEffectOfExchangeRateChanges",
+    "EffectOfExchangeRateChangesOnCashAndCashEquivalents",
+]
+
+# What a balance was, and what changed in the period, give what it is at the end.
+[[changes]]
+balance = "CashAndCashEquivalents"
+change = "IncreaseDecreaseInCashAndCashEquivalents"
+
+[[changes]]
+balance = "Equity"
+change = "ChangesInEquity"

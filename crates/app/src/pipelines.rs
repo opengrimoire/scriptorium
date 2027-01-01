@@ -2,16 +2,18 @@
 
 use gpui::{
     App, Bounds, Context, Div, Entity, FontWeight, Hsla, IntoElement, ParentElement, PathBuilder,
-    Pixels, Point, Render, Role, ScrollHandle, Styled, Window, canvas, div, point, prelude::*, px,
-    relative,
+    Pixels, Point, Render, Role, ScrollHandle, Stateful, Styled, Window, canvas, div, point,
+    prelude::*, px, relative,
 };
+use jiff::Timestamp;
 use jiff::civil::Date;
 use scriptorium_protocol::{
     Catalog, Each, GroupBy, Pipeline, ReportState, ScriptState, Source, Step, StepKind,
 };
 
 use crate::assets::Icon;
-use crate::language::{REQUESTS, group, language, texts};
+use crate::language::{Language, REQUESTS, group, language, texts};
+use crate::live::{Lap, Moment, Place, of_a_run};
 use crate::scenes::{SceneTooltip, scene_of};
 use crate::scroll::{Area, Scroll};
 use crate::store::Store;
@@ -22,6 +24,8 @@ use crate::ui::{
 
 /// Size of a step.
 const STEP: (f32, f32) = (104.0, 56.0);
+/// Width of a step in a run, which has less space.
+const NARROW: f32 = 80.0;
 /// Widest space before a step, which has its wait.
 const GAP: f32 = 96.0;
 /// Where the steps start, below the line of the stops.
@@ -36,6 +40,10 @@ const JOIN: f32 = 12.0;
 const CORNER: f32 = 6.0;
 /// Size of an arrow.
 const ARROW: f32 = 5.0;
+/// Width of a line, and of the ones that a run follows.
+const LINE: (f32, f32) = (1.25, 2.0);
+/// Opacity of the color behind the step of now.
+const NOW: f32 = 0.14;
 /// Amounts of reports in the table of times, before all of them.
 const AMOUNTS: [usize; 3] = [1, 10, 100];
 
@@ -132,7 +140,7 @@ impl Render for PipelinesView {
         };
         let view = view
             .child(Self::sources(&catalog, source, cx))
-            .child(diagram(source, cx).mt(u(28.0)))
+            .child(diagram(source, None, cx).mt(u(28.0)))
             .child(
                 div()
                     .mt(u(36.0))
@@ -162,17 +170,53 @@ fn picture(kind: StepKind) -> Icon {
     }
 }
 
-/// The steps with their waits, the two ways back, and the way out.
-fn diagram(source: &Source, cx: &App) -> Div {
-    let pipeline = &source.pipeline;
+/// What a run does in its diagram.
+#[derive(Clone, Copy)]
+pub struct Live {
+    /// Where it is.
+    pub place: Place,
+    /// The color of its state.
+    pub tone: Hsla,
+    /// The report of its group, and the group.
+    pub laps: Option<(Lap, Lap)>,
+}
+
+impl Live {
+    /// The color of what the run did already.
+    fn passed(self, colors: Theme) -> Hsla {
+        if self.place.moment == Moment::Finished {
+            self.tone
+        } else {
+            colors.select
+        }
+    }
+}
+
+/// The steps with their waits, the two ways back, and the way out. With a run, it shows where the run is.
+pub fn diagram(source: &Source, live: Option<Live>, cx: &App) -> Div {
+    let own;
+    let pipeline = if live.is_some() {
+        own = of_a_run(&source.pipeline);
+        &own
+    } else {
+        &source.pipeline
+    };
+    let now = Timestamp::now();
     let colors = theme(cx);
     let texts = texts(cx);
     let language = language(cx);
     let steps = &pipeline.steps;
-    let shape = Shape::of(pipeline);
+    let shape = Shape::of(pipeline, if live.is_some() { NARROW } else { STEP.0 });
+    let countdown = live.and_then(|live| live.place.countdown(now));
     let row = steps.iter().enumerate().map(|(index, step)| {
-        let wait = (step.kind.is_request() && step.wait_times > 0)
-            .then(|| language.range(pipeline.wait, step.wait_times));
+        let is_now = live.is_some_and(|live| live.place.step == Some(index));
+        // A run shows only the wait of now, so that it is easy to find.
+        let wait = if live.is_some() {
+            countdown.clone().filter(|_| is_now)
+        } else {
+            (step.kind.is_request() && step.wait_times > 0)
+                .then(|| language.range(pipeline.wait, step.wait_times))
+        };
         div()
             .flex()
             .flex_1()
@@ -186,14 +230,20 @@ fn diagram(source: &Source, cx: &App) -> Div {
                     .flex()
                     .items_end()
                     .justify_center()
-                    .note()
                     .whitespace_nowrap()
-                    .text_color(colors.text_2)
+                    .map(|space| match live {
+                        Some(live) => space
+                            .body()
+                            .numbers()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(live.tone),
+                        None => space.note().text_color(colors.text_2),
+                    })
                     .children(wait),
             )
-            .child(step_box(&source.id, index, step, cx))
+            .child(step_box(&source.id, index, step, live, cx).w(u(shape.step)))
     });
-    let way_back = |loop_: Option<Loop>, label: String| {
+    let way_back = |loop_: Option<Loop>, label: String, color: Hsla| {
         loop_.map(|loop_| {
             // The label sits on the middle of its line.
             div()
@@ -208,22 +258,37 @@ fn diagram(source: &Source, cx: &App) -> Div {
                         .px(u(8.0))
                         .bg(colors.surface)
                         .note()
-                        .text_color(colors.text_2)
+                        .numbers()
+                        .text_color(color)
                         .child(label),
                 )
         })
     };
     let group_name = format!("{} {}", texts.each, language.of(&pipeline.group));
+    let laps = live.and_then(|live| live.laps).unzip();
+    let in_review = live.filter(|live| live.place.moment == Moment::Review);
+    let (report_name, report_color) = match in_review {
+        Some(live) => (texts.review_now.to_owned(), live.tone),
+        None => (
+            with_lap(texts.each_report.to_owned(), laps.0, language),
+            colors.text_2,
+        ),
+    };
+    let stop_color = match live {
+        None => colors.negative,
+        Some(live) if live.place.moment == Moment::Stopped => live.tone,
+        Some(_) => colors.text_3,
+    };
     let lines = shape.clone();
     div()
         .relative()
         .w_full()
-        .max_w(u(shape.count * (STEP.0 + GAP)))
+        .max_w(u(shape.count * (shape.step + GAP)))
         .h(u(shape.height()))
         .child(
             canvas(
                 |_, _, _| (),
-                move |bounds, (), window, _| lines.paint(bounds, colors, window),
+                move |bounds, (), window, _| lines.paint(bounds, live, now, colors, window),
             )
             .absolute()
             .size_full(),
@@ -237,8 +302,12 @@ fn diagram(source: &Source, cx: &App) -> Div {
                 .flex()
                 .children(row),
         )
-        .children(way_back(shape.reports, texts.each_report.to_owned()))
-        .children(way_back(shape.groups, group_name))
+        .children(way_back(shape.reports, report_name, report_color))
+        .children(way_back(
+            shape.groups,
+            with_lap(group_name, laps.1, language),
+            colors.text_2,
+        ))
         .child(
             div()
                 .absolute()
@@ -251,15 +320,34 @@ fn diagram(source: &Source, cx: &App) -> Div {
                 .gap(u(6.0))
                 .bg(colors.surface)
                 .body()
-                .text_color(colors.negative)
+                .text_color(stop_color)
                 .child(icon(Icon::Stop))
                 .child(texts.stop)
                 .child(help("stop-help", texts.stop_help, cx)),
         )
 }
 
+/// The name of a way back, with the position of the run in its work.
+fn with_lap(name: String, lap: Option<Lap>, language: Language) -> String {
+    match lap {
+        Some(lap) => format!(
+            "{name}: {} {} {}",
+            group(u64::from(lap.number)),
+            language.texts().of,
+            group(u64::from(lap.of))
+        ),
+        None => name,
+    }
+}
+
 /// A step. The ones that ask the source have an edge.
-fn step_box(source: &str, index: usize, step: &Step, cx: &App) -> impl IntoElement + use<> {
+fn step_box(
+    source: &str,
+    index: usize,
+    step: &Step,
+    live: Option<Live>,
+    cx: &App,
+) -> Stateful<Div> {
     let colors = theme(cx);
     let texts = texts(cx);
     let language = language(cx);
@@ -273,6 +361,13 @@ fn step_box(source: &str, index: usize, step: &Step, cx: &App) -> impl IntoEleme
     } else {
         name
     };
+    // In a wait, the step has only its edge, because it did not start.
+    let now = live.filter(|live| live.place.step == Some(index));
+    let works = now.filter(|live| !matches!(live.place.moment, Moment::Waiting { .. }));
+    let passed = live.filter(|live| live.place.has_passed(index));
+    let edge = now
+        .map(|live| live.tone)
+        .or(passed.map(|live| live.passed(colors)));
     let shown = title.clone();
     let scene = scene_of(source, step.kind);
     div()
@@ -281,7 +376,6 @@ fn step_box(source: &str, index: usize, step: &Step, cx: &App) -> impl IntoEleme
         .aria_label(title.clone())
         .aria_description(detail.clone())
         .flex_none()
-        .w(u(STEP.0))
         .h(u(STEP.1))
         .flex()
         .flex_col()
@@ -297,9 +391,11 @@ fn step_box(source: &str, index: usize, step: &Step, cx: &App) -> impl IntoEleme
                 step_box.border_color(colors.hover).bg(colors.hover)
             }
         })
+        .when_some(edge, Styled::border_color)
+        .when_some(works, |step_box, live| step_box.bg(live.tone.opacity(NOW)))
         .hover(move |style| style.border_color(colors.text))
         .body()
-        .child(icon(picture(step.kind)).text_color(colors.text_2))
+        .child(icon(picture(step.kind)).text_color(edge.unwrap_or(colors.text_2)))
         .child(title)
         .tooltip(move |_, cx| {
             let (title, detail) = (shown.clone(), detail.clone());
@@ -327,6 +423,8 @@ struct Loop {
 /// Where the lines go. All the lengths are at the usual text size.
 #[derive(Clone, Debug, PartialEq)]
 struct Shape {
+    /// Width of a step.
+    step: f32,
     /// Number of steps.
     count: f32,
     /// The steps that can stop the run.
@@ -338,7 +436,7 @@ struct Shape {
 }
 
 impl Shape {
-    fn of(pipeline: &Pipeline) -> Self {
+    fn of(pipeline: &Pipeline, step: f32) -> Self {
         // There are only a few steps.
         #[allow(clippy::cast_precision_loss)]
         let place = |index: usize| index as f32;
@@ -361,6 +459,7 @@ impl Shape {
             offset: 12.0,
         });
         Self {
+            step,
             count: place(pipeline.steps.len()),
             requests: pipeline
                 .steps
@@ -383,48 +482,136 @@ impl Shape {
         lowest + 12.0
     }
 
-    fn paint(&self, bounds: Bounds<Pixels>, colors: Theme, window: &mut Window) {
+    /// The width of a step with the space before it.
+    fn part(&self, width: f32) -> f32 {
+        width / self.count
+    }
+
+    /// The line to a step from the one before it.
+    fn forward(&self, step: f32, width: f32) -> Vec<(f32, f32)> {
+        let part = self.part(width);
+        let middle = TOP + STEP.1 / 2.0;
+        vec![
+            (part * step, middle),
+            (part * (step + 1.0) - self.step - 1.0, middle),
+        ]
+    }
+
+    /// The line of a way back, from the last step until it joins the line of its step.
+    fn back(&self, way: Loop, width: f32) -> Vec<(f32, f32)> {
+        let from = width - self.step / 2.0 + way.offset;
+        let to = self.part(width) * way.to + if way.to > 0.0 { JOIN } else { 1.0 };
+        vec![
+            (from, TOP + STEP.1),
+            (from, way.y),
+            (to, way.y),
+            (to, TOP + STEP.1 / 2.0 + 1.0),
+        ]
+    }
+
+    /// The line that a run follows to its step.
+    fn way_of(&self, place: Place, width: f32) -> Option<Vec<(f32, f32)>> {
+        // There are only a few steps.
+        #[allow(clippy::cast_precision_loss)]
+        let step = place.step? as f32;
+        let forward = self.forward(step, width);
+        let way = match place.back {
+            Some(Each::Report) => self.reports,
+            Some(Each::Group) => self.groups,
+            Some(Each::Session) | None => None,
+        };
+        let Some(way) = way else {
+            return Some(forward);
+        };
+        let mut line = self.back(way, width);
+        // It turns into the line of the step, instead of touching it from below.
+        if let (Some(joint), Some(end)) = (line.last_mut(), forward.last()) {
+            joint.1 = end.1;
+            line.push(*end);
+        }
+        Some(line)
+    }
+
+    fn paint(
+        &self,
+        bounds: Bounds<Pixels>,
+        live: Option<Live>,
+        now: Timestamp,
+        colors: Theme,
+        window: &mut Window,
+    ) {
         if self.count < 1.0 {
             return;
         }
         let scale = window.rem_size() / px(16.0);
         let width = bounds.size.width / px(scale);
-        let part = width / self.count;
-        let at = |x: f32, y: f32| bounds.origin + point(px(x * scale), px(y * scale));
-        let middle = TOP + STEP.1 / 2.0;
         let mut pen = Pen {
             scale,
+            origin: bounds.origin,
             color: colors.rule_strong,
+            width: LINE.0,
             window,
         };
         // Each step has its space before it.
         let mut step = 0.0;
+        let mut index = 0;
         while step < self.count {
-            let end = part * (step + 1.0) - STEP.0;
-            pen.line(&[at(part * step, middle), at(end - 1.0, middle)], false);
-            pen.arrow(at(end - 1.0, middle), Direction::Right);
+            let line = self.forward(step, width);
+            let passed = live.filter(|live| {
+                live.place.has_passed(index)
+                    || (live.place.moment == Moment::Working && live.place.step == Some(index))
+            });
+            pen.color = passed.map_or(colors.rule_strong, |live| live.passed(colors));
+            pen.line(&line, false);
+            pen.arrow(&line, Direction::Right);
             step += 1.0;
+            index += 1;
         }
+        pen.color = colors.rule_strong;
         for way in [self.reports, self.groups].into_iter().flatten() {
-            let from = width - STEP.0 / 2.0 + way.offset;
-            let to = part * way.to + if way.to > 0.0 { JOIN } else { 1.0 };
-            pen.line(
-                &[
-                    at(from, TOP + STEP.1),
-                    at(from, way.y),
-                    at(to, way.y),
-                    at(to, middle + 1.0),
-                ],
-                false,
-            );
-            pen.arrow(at(to, middle + 1.0), Direction::Up);
+            let line = self.back(way, width);
+            pen.line(&line, false);
+            pen.arrow(&line, Direction::Up);
         }
-        pen.color = colors.negative;
+        self.paint_stops(live, width, colors, &mut pen);
+        let Some(live) = live else {
+            return;
+        };
+        pen.color = live.tone;
+        pen.width = LINE.1;
+        if let (Some(waited), Some(line)) = (live.place.waited(now), self.way_of(live.place, width))
+        {
+            pen.line(&start_of(&line, waited), false);
+        }
+        if let (Moment::Review, Some(way)) = (live.place.moment, self.reports) {
+            pen.line(&self.back(way, width), false);
+        }
+    }
+
+    /// The lines from the steps to the stop.
+    fn paint_stops(&self, live: Option<Live>, width: f32, colors: Theme, pen: &mut Pen<'_>) {
+        let up = |step: f32| {
+            let x = self.part(width) * (step + 1.0) - self.step / 2.0;
+            [(x, TOP), (x, RAIL), (width, RAIL)]
+        };
+        pen.color = if live.is_some() {
+            colors.rule_strong
+        } else {
+            colors.negative
+        };
         for (index, request) in self.requests.iter().enumerate() {
-            let x = part * (request + 1.0) - STEP.0 / 2.0;
-            let up = [at(x, TOP), at(x, RAIL), at(width, RAIL)];
             // The first line goes on to the end, and the other ones meet it.
-            pen.line(if index == 0 { &up } else { &up[..2] }, true);
+            let line = up(*request);
+            pen.line(if index == 0 { &line } else { &line[..2] }, true);
+        }
+        let stopped = live.filter(|live| live.place.moment == Moment::Stopped);
+        if let Some((live, step)) = stopped.and_then(|live| Some((live, live.place.step?))) {
+            // There are only a few steps.
+            #[allow(clippy::cast_precision_loss)]
+            let line = up(step as f32);
+            pen.color = live.tone;
+            pen.width = LINE.1;
+            pen.line(&line, false);
         }
     }
 }
@@ -436,20 +623,51 @@ enum Direction {
     Up,
 }
 
-/// Draws the lines.
+/// The first part of a line. All the parts of the line are horizontal or vertical.
+fn start_of(line: &[(f32, f32)], part: f32) -> Vec<(f32, f32)> {
+    let length =
+        |one: (f32, f32), next: (f32, f32)| (next.0 - one.0).abs() + (next.1 - one.1).abs();
+    let all: f32 = line.windows(2).map(|ends| length(ends[0], ends[1])).sum();
+    let mut left = all * part.clamp(0.0, 1.0);
+    let mut start: Vec<_> = line.first().copied().into_iter().collect();
+    for ends in line.windows(2) {
+        let (one, next) = (ends[0], ends[1]);
+        let here = length(one, next);
+        if left < here {
+            let part = left / here;
+            start.push((
+                one.0 + (next.0 - one.0) * part,
+                one.1 + (next.1 - one.1) * part,
+            ));
+            break;
+        }
+        left -= here;
+        start.push(next);
+    }
+    start
+}
+
+/// Draws the lines. All the lengths are at the usual text size.
 struct Pen<'a> {
     scale: f32,
+    origin: Point<Pixels>,
+    width: f32,
     color: Hsla,
     window: &'a mut Window,
 }
 
 impl Pen<'_> {
+    fn at(&self, (x, y): (f32, f32)) -> Point<Pixels> {
+        self.origin + point(px(x * self.scale), px(y * self.scale))
+    }
+
     /// Draws a line with round corners. All its parts are horizontal or vertical.
-    fn line(&mut self, places: &[Point<Pixels>], dashed: bool) {
-        let [first, rest @ ..] = places else {
+    fn line(&mut self, places: &[(f32, f32)], dashed: bool) {
+        let places: Vec<_> = places.iter().map(|place| self.at(*place)).collect();
+        let [first, rest @ ..] = places.as_slice() else {
             return;
         };
-        let mut path = PathBuilder::stroke(px(1.25 * self.scale));
+        let mut path = PathBuilder::stroke(px(self.width * self.scale));
         if dashed {
             path = path.dash_array(&[px(3.0 * self.scale), px(3.0 * self.scale)]);
         }
@@ -471,7 +689,11 @@ impl Pen<'_> {
         }
     }
 
-    fn arrow(&mut self, tip: Point<Pixels>, direction: Direction) {
+    /// Draws the arrow at the end of a line.
+    fn arrow(&mut self, line: &[(f32, f32)], direction: Direction) {
+        let Some(tip) = line.last().map(|tip| self.at(*tip)) else {
+            return;
+        };
         let size = px(ARROW * self.scale);
         let half = size * 0.8;
         let (one, other) = match direction {
@@ -733,10 +955,21 @@ mod tests {
         save.kind = StepKind::Save;
         pipeline.steps.insert(0, search);
         pipeline.steps.push(save);
-        let shape = Shape::of(&pipeline);
+        let shape = Shape::of(&pipeline, STEP.0);
         assert_eq!(shape.groups.map(|way| way.to), Some(0.0));
         assert_eq!(shape.reports.map(|way| way.to), Some(1.0));
         assert_eq!(shape.requests, [0.0, 1.0]);
         assert!(shape.groups.map(|way| way.y) > shape.reports.map(|way| way.y));
+    }
+
+    #[test]
+    fn a_wait_fills_its_line_from_the_start() {
+        let line = [(100.0, 0.0), (100.0, 20.0), (40.0, 20.0), (40.0, 0.0)];
+        assert_eq!(start_of(&line, 0.0), [(100.0, 0.0), (100.0, 0.0)]);
+        assert_eq!(
+            start_of(&line, 0.5),
+            [(100.0, 0.0), (100.0, 20.0), (70.0, 20.0)]
+        );
+        assert_eq!(start_of(&line, 1.0), line);
     }
 }
