@@ -55,6 +55,7 @@ Scriptorium does that work once, in the open:
 **Proposed:**
 
 - The files that people download are signed.
+- A grimoire signs what its app shows, with its own key and list, and publishes it beside its other data. Scriptorium publishes its own files apart, for other projects. Finance Grimoire does this for the reports of Mexico.
 - The limit also counts earlier runs, so a restart or a second process cannot pass it.
 - Work is organized by source, not by grimoire, because one source can serve several. Each source has its script, region, state (working, broken or retired) and wait times.
 - Scriptorium gives checked data, and each grimoire gives it meaning. For example, financial ratios stay in Finance Grimoire.
@@ -67,7 +68,7 @@ Scriptorium does that work once, in the open:
 
 **Open:**
 
-- Where the published files are, and which project signs them.
+- Where Scriptorium publishes its own files, and with which key it signs them.
 
 ## Rules for sources
 
