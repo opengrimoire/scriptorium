@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use jiff::Timestamp;
 use scriptorium_protocol::{
-    Blocked, GroupBy, Order, Pipeline, Plan, PlanSize, ScriptState, Seconds, Target, Work,
+    Blocked, Find, GroupBy, Order, Pipeline, Plan, PlanSize, RunId, ScriptState, Seconds, Target,
+    Work,
 };
 
 use crate::catalog::disk;
@@ -14,7 +15,7 @@ use crate::definitions::{Definition, sources};
 use crate::files::sha256;
 use crate::folders::Folders;
 use crate::grimoire::Grimoire;
-use crate::records::{Listing, Pace, Records};
+use crate::records::{Listing, Pace, Records, Search};
 use crate::{Error, Result};
 
 /// The work of a run, in its order.
@@ -28,13 +29,15 @@ pub struct Prepared {
     pub groups: Vec<Group>,
 }
 
-/// Reports that one search finds together.
+/// Reports that one search finds together, or a search for the reports that the source has.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group {
     /// The company.
     pub company: String,
     /// Year in which the source got the reports, if the source searches by year.
     pub year: Option<String>,
+    /// The days of a search for the reports that the source has. Such a group has no reports to get.
+    pub find: Option<Find>,
     /// The reports, with the newest first.
     pub jobs: Vec<Job>,
 }
@@ -99,6 +102,7 @@ pub fn prepare(
         .then(|| order.practice.unwrap_or_default());
     order.targets.sort();
     order.targets.dedup();
+    let finds = finds(records, &definition, &mut order)?;
     let listings = by_target(records, definition.id)?;
     // A stopped run can name a quarter that had only another document. There is nothing to get for it.
     let empty = records.targets_of_others(definition.id)?;
@@ -137,7 +141,9 @@ pub fn prepare(
             }
         }
     }
-    let groups = group(&definition, &wanted);
+    // The searches go first, because they are few and their answers say what a later run can get.
+    let mut groups = finds;
+    groups.extend(group(&definition, &wanted));
     let reports: Vec<_> = groups
         .iter()
         .flat_map(|group| &group.jobs)
@@ -172,6 +178,86 @@ pub fn prepare(
         definition,
         groups,
     })
+}
+
+/// Checks the searches of an order, and returns a group for each one that the run must do.
+///
+/// The order loses the searches that the records already answer, so a run that continues does not send them again:
+/// a search of the same days that the same run did or whose answer was cut, because it would be cut again, and a
+/// search of days that an earlier search had whole. An earlier search that had its last days near the day of the
+/// search can miss reports that came later, so it does not count.
+fn finds(records: &Records, definition: &Definition, order: &mut Order) -> Result<Vec<Group>> {
+    if order.finds.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !definition.finds {
+        return Err(Error::NotFound(format!(
+            "a search for reports in the source {}",
+            definition.id
+        )));
+    }
+    for find in &order.finds {
+        if !definition
+            .companies
+            .iter()
+            .any(|company| company.id == find.company)
+        {
+            return Err(Error::NotFound(format!("the company {}", find.company)));
+        }
+        if find.from > find.to {
+            return Err(Error::form("a search")(format!(
+                "the days of {} go from {} to {}",
+                find.company, find.from, find.to
+            )));
+        }
+    }
+    let done = records.searches(definition.id)?;
+    let continues = order.continues;
+    order.finds.sort();
+    order.finds.dedup();
+    // A search inside another one of the same order asks for reports that the other one gives.
+    let all = order.finds.clone();
+    order.finds.retain(|find| {
+        !all.iter().any(|other| {
+            other != find
+                && other.company == find.company
+                && other.from <= find.from
+                && find.to <= other.to
+        })
+    });
+    order
+        .finds
+        .retain(|find| !done.iter().any(|search| answers(search, find, continues)));
+    Ok(order
+        .finds
+        .iter()
+        .map(|find| Group {
+            company: find.company.clone(),
+            year: None,
+            find: Some(find.clone()),
+            jobs: Vec::new(),
+        })
+        .collect())
+}
+
+/// Tells whether a search that a run did makes another one useless.
+fn answers(search: &Search, find: &Find, continues: Option<RunId>) -> bool {
+    if search.find.company != find.company {
+        return false;
+    }
+    // The run that continues already has the answer of its own searches.
+    if search.cut || continues == Some(search.run) {
+        return search.find == *find;
+    }
+    // The source writes its times in the time of Mexico, which is behind the time of the records. Two days are
+    // more than that difference.
+    let settled = search
+        .searched
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .date()
+        .checked_sub(jiff::Span::new().days(2))
+        .is_ok_and(|day| search.find.to <= day);
+    settled && search.find.from <= find.from && find.to <= search.find.to
 }
 
 /// Returns the reports of each quarter. The first one is the one that the map shows, and the others are later versions.
@@ -247,7 +333,7 @@ fn blocked(
             Some(Blocked::NoScript)
         }
         ScriptState::Working if busy => Some(Blocked::Busy),
-        ScriptState::Working if work.reports == 0 => Some(Blocked::NothingToGet),
+        ScriptState::Working if work.groups == 0 => Some(Blocked::NothingToGet),
         ScriptState::Working => paused
             .map(|until| Blocked::Refused { until })
             .or_else(|| is_full(folders, settings).then_some(Blocked::DiskFull)),
@@ -297,6 +383,7 @@ fn group(definition: &Definition, wanted: &[(&Target, &Listing)]) -> Vec<Group> 
             Group {
                 company: company.clone(),
                 year: year.0.map(str::to_owned),
+                find: None,
                 jobs: reports
                     .into_iter()
                     .map(|(_, listing)| Job::new(listing))
@@ -453,6 +540,7 @@ mod tests {
             },
             review: true,
             later_versions: false,
+            finds: Vec::new(),
             continues: None,
             practice: Some(scriptorium_protocol::Practice::Good),
         }
@@ -677,5 +765,147 @@ mod tests {
         for name in ["../a", "a/b", "", ".a", "a\\b", "a b", "a:b", "é"] {
             assert!(path(name).is_err(), "{name}");
         }
+    }
+
+    fn find(company: &str, from: &str, to: &str) -> Find {
+        Find {
+            company: company.to_owned(),
+            from: from.parse().unwrap(),
+            to: to.parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_search_is_a_group_without_reports_that_goes_first() {
+        let (_folder, folders, records) = setup();
+        let now: Timestamp = "2026-12-27T12:00:00Z".parse().unwrap();
+        let settings = Settings::default();
+        let mut wanted = order(&[("WALMEX", "2025-Q1")]);
+        wanted.finds = vec![
+            find("WALMEX", "2026-07-01", "2026-12-20"),
+            find("AMX", "2026-01-01", "2026-06-30"),
+            find("AMX", "2026-01-01", "2026-06-30"),
+            // The days of this one are inside another search of the order.
+            find("WALMEX", "2026-08-01", "2026-09-30"),
+        ];
+        let prepared = prepare(&folders, &settings, &records, wanted.clone(), now).unwrap();
+        assert_eq!(prepared.plan.blocked, None);
+        assert_eq!(prepared.plan.groups, [0, 0, 1]);
+        assert_eq!(
+            prepared.plan.work,
+            Work {
+                groups: 3,
+                reports: 1
+            }
+        );
+        assert_eq!(
+            prepared.plan.order.finds,
+            [
+                find("AMX", "2026-01-01", "2026-06-30"),
+                find("WALMEX", "2026-07-01", "2026-12-20"),
+            ]
+        );
+        assert_eq!(
+            prepared.groups[0].find,
+            prepared.plan.order.finds.first().cloned()
+        );
+        assert!(prepared.groups[0].jobs.is_empty());
+
+        // The searches are a part of what the person confirms.
+        wanted.finds.pop();
+        wanted.finds.pop();
+        wanted.finds.pop();
+        let other = prepare(&folders, &settings, &records, wanted.clone(), now).unwrap();
+        assert_ne!(other.plan.fingerprint, prepared.plan.fingerprint);
+
+        // A run can have only searches.
+        wanted.targets.clear();
+        let only = prepare(&folders, &settings, &records, wanted, now).unwrap();
+        assert_eq!((only.plan.blocked, only.plan.groups), (None, vec![0]));
+    }
+
+    #[test]
+    fn a_search_that_the_records_answer_is_not_sent_again() {
+        let (_folder, folders, mut records) = setup();
+        let now: Timestamp = "2026-12-27T12:00:00Z".parse().unwrap();
+        let settings = Settings::default();
+        let mut first = order(&[]);
+        first.finds = vec![find("WALMEX", "2025-07-01", "2026-06-30")];
+        let prepared = prepare(&folders, &settings, &records, first, now).unwrap();
+        let run = records.start_run(&prepared.plan, now).unwrap();
+        let mut add = |find: Find, cut: bool| {
+            let search = Search {
+                find,
+                found: 2,
+                cut,
+                searched: now,
+                run,
+            };
+            records.add_search("cnbv", &search).unwrap();
+        };
+        add(find("WALMEX", "2025-07-01", "2026-06-30"), false);
+        add(find("AMX", "2026-07-01", "2026-12-31"), false);
+        add(find("AMX", "2026-01-01", "2026-06-30"), true);
+        // A search of the same days takes the place of the earlier one.
+        add(find("AMX", "2026-01-01", "2026-06-30"), true);
+        assert_eq!(records.searches("cnbv").unwrap().len(), 3);
+
+        let kept = |finds: Vec<Find>, continues: Option<RunId>| {
+            let mut wanted = order(&[]);
+            wanted.finds = finds;
+            wanted.continues = continues;
+            prepare(&folders, &settings, &records, wanted, now)
+                .unwrap()
+                .plan
+                .order
+                .finds
+        };
+        // Days inside an earlier search that ended long before it was sent.
+        assert_eq!(
+            kept(vec![find("WALMEX", "2026-01-01", "2026-03-31")], None),
+            []
+        );
+        // Days that the earlier search did not have.
+        let wider = find("WALMEX", "2025-01-01", "2026-03-31");
+        assert_eq!(kept(vec![wider.clone()], None), [wider]);
+        // The earlier search had days after the day when it was sent, so a report can have come later.
+        let late = find("AMX", "2026-07-01", "2026-12-31");
+        assert_eq!(kept(vec![late.clone()], None), std::slice::from_ref(&late));
+        // The run that did this search has its answer.
+        assert_eq!(kept(vec![late], Some(run)), []);
+        // An answer that was cut does not say what the days inside it have. The same days would be cut again.
+        let inside = find("AMX", "2026-01-01", "2026-03-31");
+        assert_eq!(kept(vec![inside.clone()], None), [inside]);
+        assert_eq!(
+            kept(vec![find("AMX", "2026-01-01", "2026-06-30")], None),
+            []
+        );
+    }
+
+    #[test]
+    fn a_search_needs_a_source_that_has_it_and_a_known_company() {
+        let (_folder, folders, records) = setup();
+        let now = Timestamp::now();
+        let settings = Settings::default();
+        let plan = |source: &str, find: Find| {
+            let mut wanted = order(&[]);
+            source.clone_into(&mut wanted.source);
+            wanted.finds = vec![find];
+            prepare(&folders, &settings, &records, wanted, now).map(|prepared| prepared.plan)
+        };
+        let days = ("2026-01-01", "2026-06-30");
+        assert!(matches!(
+            plan("sec", find("WALMEX", days.0, days.1)),
+            Err(Error::NotFound(_))
+        ));
+        assert!(matches!(
+            plan("cnbv", find("OTHER", days.0, days.1)),
+            Err(Error::NotFound(_))
+        ));
+        assert!(matches!(
+            plan("cnbv", find("WALMEX", days.1, days.0)),
+            Err(Error::Form { .. })
+        ));
+        assert!(plan("cnbv", find("WALMEX", days.0, days.1)).is_ok());
     }
 }

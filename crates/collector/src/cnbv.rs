@@ -4,22 +4,24 @@
 //! the next step needs. Anything else stops the run before another request.
 
 pub(crate) mod extract;
+mod listing;
 pub mod names;
 pub mod report;
 
 use std::collections::HashMap;
 
 use jiff::Span;
-use jiff::civil::Date;
+use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
-use scriptorium_protocol::{Quarter, StepKind, StopReason};
+use scriptorium_protocol::{Find, Quarter, StepKind, StopReason};
 
 use self::names::List;
 use crate::definitions::Definition;
-use crate::engine::{Call, Evidence, Inside, Problem, Reaction, Script};
+use crate::engine::{Call, Evidence, Found, Inside, Problem, Reaction, Script};
 use crate::html::{decode, fields, tags, words};
 use crate::http::{Client, Fields, origin};
 use crate::plan::{Group, Job};
+use crate::records::Listing;
 use crate::xbrl::Instance;
 use crate::{Error, Result};
 
@@ -40,6 +42,12 @@ const FORM: &str = "ctl00$DefaultPlaceholder$";
 /// Number of the financial reports in the list of kinds.
 const FINANCIAL: &str = "4";
 /// Kind of report that this script gets, in the words of its page.
+/// Field with the identifiers of the rows of a search.
+const ROWS: &str = "ctl00$DefaultPlaceholder$GridViewResultados$DXKVInput";
+/// Most reports in one answer of a search. The site gives no more, whatever the search asks for.
+const MOST_ROWS: usize = 20;
+/// Start of the link of a row, before the identifier of its report.
+const OPENS: &str = "PerformCallback(";
 const KIND: &str = "Financiera Trimestral XBRL";
 /// Labels around the kind of a document, in its page.
 const KIND_START: &str = "Documento:";
@@ -83,6 +91,10 @@ pub struct CnbvScript {
     sent: Option<Fields>,
     /// The last page that gave a form.
     before: Vec<u8>,
+    /// Reports of the last search for the reports of a company, until the engine takes them.
+    listed: Vec<Listing>,
+    /// Result of that search, until the engine takes it.
+    found: Option<Found>,
 }
 
 impl CnbvScript {
@@ -107,6 +119,8 @@ impl CnbvScript {
             report: None,
             sent: None,
             before: Vec::new(),
+            listed: Vec::new(),
+            found: None,
         })
     }
 
@@ -208,6 +222,40 @@ impl CnbvScript {
         reaction
     }
 
+    /// Searches for all the reports that the site got from a company in some days, and keeps them for the records.
+    /// The script saves nothing of an answer with a row that it does not understand.
+    fn find(&mut self, group: &Group, find: &Find) -> Reaction {
+        let form = match self.search_form(group) {
+            Ok(form) => form,
+            Err(detail) => return stop(Reaction::default(), &detail),
+        };
+        let (reaction, read) = Self::read(self.send_to_page(Some(form)), |page| {
+            let form = form_of(page)?;
+            let named = keys(page).ok_or("the answer has no table of reports")?;
+            let rows = rows(page);
+            // A row that the field does not name is not among `rows`, so the table is counted apart.
+            let shown = row_count(page);
+            if rows.len() != named.len() || shown != named.len() {
+                return Err(format!(
+                    "the answer names {} reports and its table has {} rows",
+                    named.len(),
+                    shown
+                ));
+            }
+            Ok((form, listings(find, &rows)?))
+        });
+        if let Some((form, listings)) = read {
+            self.search = form;
+            self.before.clone_from(&reaction.content);
+            self.found = Some(Found {
+                reports: u32::try_from(listings.len()).unwrap_or(u32::MAX),
+                cut: listings.len() >= MOST_ROWS,
+            });
+            self.listed = listings;
+        }
+        reaction
+    }
+
     fn search_form(&self, group: &Group) -> std::result::Result<Fields, String> {
         let issuer = self
             .issuers
@@ -215,7 +263,10 @@ impl CnbvScript {
             .ok_or_else(|| format!("the site does not list {}", group.company))?
             .as_ref()
             .ok_or_else(|| format!("the site lists {} twice", group.company))?;
-        let (from, to) = days(&group.jobs)?;
+        let (from, to) = match &group.find {
+            Some(find) => around(find.from, find.to)?,
+            None => days(&group.jobs)?,
+        };
         let mut form = self.search.clone();
         for (name, value) in [
             ("ctl00_DefaultPlaceholder_ComboEmisoras_VI", &*issuer.number),
@@ -331,7 +382,10 @@ impl Script for CnbvScript {
     fn ask(&mut self, call: &Call<'_>, address: &str) -> Reaction {
         match (call.step, call.job) {
             (StepKind::Open, _) => self.open(),
-            (StepKind::Search, _) => self.search(call.group),
+            (StepKind::Search, _) => match &call.group.find {
+                Some(find) => self.find(call.group, find),
+                None => self.search(call.group),
+            },
             (StepKind::Link, Some(job)) => self.find_link(job),
             (StepKind::Page, _) => self.open_report(address),
             (StepKind::File, _) => self.download(address),
@@ -340,6 +394,14 @@ impl Script for CnbvScript {
                 "the script does not know this step, so nothing was sent",
             ),
         }
+    }
+
+    fn found(&mut self) -> Option<Found> {
+        self.found.take()
+    }
+
+    fn listed(&mut self) -> Vec<Listing> {
+        std::mem::take(&mut self.listed)
     }
 
     fn check(&mut self, job: &Job, content: &[u8]) -> std::result::Result<Inside, Problem> {
@@ -448,31 +510,119 @@ fn issuers(page: &str) -> std::result::Result<HashMap<String, Option<Issuer>>, S
 struct Row {
     report: String,
     ticker: String,
+    /// Time of reception, as the page writes it.
+    received: String,
+    /// Title that the company wrote.
+    title: String,
+    /// The report that the link of the title opens, if the row has this link.
+    opens: Option<String>,
+}
+
+/// Returns the identifiers of the rows of a search, or none if the page has no table of reports.
+fn keys(page: &str) -> Option<Vec<String>> {
+    let form = fields(page);
+    let reports = form.get(ROWS)?;
+    Some(
+        reports
+            .trim_matches(['[', ']'])
+            .split(',')
+            .map(|report| report.trim().trim_matches('\'').to_owned())
+            .filter(|report| !report.is_empty())
+            .collect(),
+    )
+}
+
+/// Counts the rows in the table of a search, also the ones that the field of the identifiers does not name.
+fn row_count(page: &str) -> usize {
+    tags(page, "tr")
+        .filter(|tag| {
+            tag.attribute("id")
+                .is_some_and(|id| id.contains("DXDataRow"))
+        })
+        .count()
 }
 
 /// Reads the table of a search. The identifiers of its rows are together in one field.
 fn rows(page: &str) -> Vec<Row> {
-    let form = fields(page);
-    let reports = form
-        .get("ctl00$DefaultPlaceholder$GridViewResultados$DXKVInput")
-        .unwrap_or_default();
-    let reports: Vec<&str> = reports
-        .trim_matches(['[', ']'])
-        .split(',')
-        .map(|report| report.trim().trim_matches('\''))
-        .collect();
+    let reports = keys(page).unwrap_or_default();
     tags(page, "tr")
         .filter_map(|tag| {
             let id = tag.attribute("id")?;
             let (_, place) = id.rsplit_once("DXDataRow")?;
-            let report = *reports.get(place.parse::<usize>().ok()?)?;
-            let ticker = tags(tag.content("tr"), "td").nth(1)?;
+            let report = reports.get(place.parse::<usize>().ok()?)?;
+            let mut cells = tags(tag.content("tr"), "td").map(|cell| cell.content("td"));
+            let received = words(cells.next()?);
+            let ticker = words(cells.next()?);
+            let title = cells.next().unwrap_or_default();
+            let opens = title.split_once(OPENS).map(|(_, rest)| {
+                rest.chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+            });
             Some(Row {
-                report: report.to_owned(),
-                ticker: words(ticker.content("td")),
+                report: report.clone(),
+                ticker,
+                received,
+                title: words(title),
+                opens,
             })
         })
         .collect()
+}
+
+/// Turns the rows of a search for the reports of a company into reports for the records, in the order that the
+/// records keep inside a quarter: first the rows that look like the report, then the time of reception.
+///
+/// Every row must be of the company and of the days of the search. A row that is not means that the site did not
+/// do the search that the script sent, so none of its rows counts.
+fn listings(find: &Find, rows: &[Row]) -> std::result::Result<Vec<Listing>, String> {
+    let (from, to) = around(find.from, find.to)?;
+    let mut found: Vec<(bool, DateTime, u64, Listing)> = Vec::new();
+    for row in rows {
+        if row.ticker != find.company {
+            return Err(format!(
+                "the report {} is of {:?} and not of {}",
+                row.report, row.ticker, find.company
+            ));
+        }
+        if let Some(opens) = row.opens.as_ref().filter(|opens| **opens != row.report) {
+            return Err(format!(
+                "the row of the report {} opens the report {opens}",
+                row.report
+            ));
+        }
+        let number = row
+            .report
+            .parse::<u64>()
+            .map_err(|_| format!("the report {:?} has no number", row.report))?;
+        let received = listing::received(&row.received)
+            .ok_or_else(|| format!("the report {} has the time {:?}", row.report, row.received))?;
+        if !(from..=to).contains(&received.date()) {
+            return Err(format!(
+                "the report {} is of {}, which is not a day of the search",
+                row.report,
+                received.date()
+            ));
+        }
+        let quarter = listing::quarter(received.date(), &row.title)
+            .ok_or_else(|| format!("the report {} has no quarter", row.report))?;
+        found.push((
+            listing::is_likely_other(&row.title),
+            received,
+            number,
+            Listing {
+                report: row.report.clone(),
+                company: find.company.clone(),
+                quarter,
+                received: listing::text(received),
+                title: row.title.clone(),
+                address: None,
+                rank: 0,
+            },
+        ));
+    }
+    found.sort_by_key(|(other, received, number, _)| (*other, *received, *number));
+    Ok(found.into_iter().map(|(.., listing)| listing).collect())
 }
 
 /// Returns what the page of a document says that it is, if it is not a report in XBRL. A company sometimes sends its
@@ -512,10 +662,16 @@ fn days(jobs: &[Job]) -> std::result::Result<(Date, Date), String> {
     let (Some(first), Some(last)) = (days.iter().min(), days.iter().max()) else {
         return Err("the group has no reports".to_owned());
     };
+    around(*first, *last)
+}
+
+/// Returns the days that a search sends for some days: one more at each side. The site can leave out a report of
+/// the first or the last day, because it compares with a time.
+fn around(first: Date, last: Date) -> std::result::Result<(Date, Date), String> {
     let one = Span::new().days(1);
     match (first.checked_sub(one), last.checked_add(one)) {
         (Ok(from), Ok(to)) => Ok((from, to)),
-        _ => Err("the days of the reports are wrong".to_owned()),
+        _ => Err("the days of the search are wrong".to_owned()),
     }
 }
 

@@ -3,6 +3,7 @@ name = { en = "Practice", es = "Práctica" }
 site = "https://example.invalid/"
 region = "practice"
 script = "working"
+finds = true
 file_ending = "xbrl"
 
 [pipeline]

@@ -148,6 +148,7 @@ impl Setup {
             wait: find_source(true, SOURCE).unwrap().pipeline.wait,
             review: false,
             later_versions: false,
+            finds: Vec::new(),
             continues: None,
             practice: Some(practice),
         }
@@ -431,6 +432,7 @@ fn cut_power(cuts: u32) -> bool {
     let later = setup.add_later_version("ALFA", "2025-Q1");
     let order = Order {
         later_versions: true,
+        finds: Vec::new(),
         ..setup.order(&["2025-Q1", "2025-Q2"], Practice::Good)
     };
     let run = setup.run(order.clone(), Some(cuts), nobody());

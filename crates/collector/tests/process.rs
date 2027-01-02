@@ -9,8 +9,8 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use scriptorium_protocol::{
-    Ask, Blocked, FailureKind, Greeting, Line, Order, Plan, Practice, Problem, Question, Reply,
-    ReportKey, Run, RunState, Seconds, StopReason, Target, VERSION, Wait, read_line,
+    Ask, Blocked, FailureKind, Find, Greeting, Line, Order, Plan, Practice, Problem, Question,
+    Reply, ReportKey, Run, RunState, Seconds, StopReason, Target, VERSION, Wait, read_line,
 };
 
 /// Longest time of a run. The practice source waits up to 30 seconds after a refusal.
@@ -138,6 +138,7 @@ fn order(practice: Practice) -> Order {
         },
         review: false,
         later_versions: false,
+        finds: Vec::new(),
         continues: None,
         practice: Some(practice),
     }
@@ -261,5 +262,176 @@ fn a_refusal_stops_the_run_and_pauses_the_source() {
         Reply::Failed(failure) => assert_eq!(failure.kind, FailureKind::Blocked),
         other => panic!("{other:?}"),
     }
+    assert_eq!(app.newest().id, run.id, "no run started");
+}
+
+/// Runs a command of the collector to its end, and returns whether it worked with what it printed.
+fn command(folder: &Path, arguments: &[&str]) -> (bool, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_scriptorium-collector"))
+        .args(arguments)
+        .env("SCRIPTORIUM_DATA", folder)
+        .env("SCRIPTORIUM_CONFIG", folder)
+        .output()
+        .expect("the collector");
+    let printed = String::from_utf8(output.stdout).expect("text");
+    (output.status.success(), printed)
+}
+
+#[test]
+fn an_order_in_a_file_starts_the_same_run_as_the_app() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let mut order = order(Practice::Good);
+    order.targets.pop();
+    order.finds = vec![Find {
+        company: "GAMA".to_owned(),
+        from: "2025-01-01".parse().expect("a day"),
+        to: "2025-12-31".parse().expect("a day"),
+    }];
+    let file = folder.path().join("order.json");
+    let file = file.to_str().expect("a path of text");
+    std::fs::write(file, serde_json::to_vec(&order).expect("JSON")).expect("a file");
+
+    let (worked, printed) = command(folder.path(), &["plan", "--practice", file]);
+    assert!(worked, "{printed}");
+    let lines: Vec<_> = printed.lines().collect();
+    // One session, the search for reports, the search of the report, its page and its file.
+    assert_eq!(
+        lines.get(..4),
+        Some(
+            &[
+                "source: practice",
+                "searches for reports: 1",
+                "reports to get: 1, and 0 that are already here",
+                "requests: 5, with 0 long rests",
+            ][..]
+        ),
+        "{printed}"
+    );
+    let fingerprint = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("fingerprint: "))
+        .expect("a fingerprint");
+
+    let (worked, printed) = command(folder.path(), &["start", "--practice", file, "another"]);
+    assert!(!worked, "{printed}");
+    let (worked, printed) = command(folder.path(), &["start", "--practice", file, fingerprint]);
+    assert_eq!((worked, printed.as_str()), (true, "run 1\n"));
+    // The source is busy, so the same order cannot start again.
+    let (worked, printed) = command(folder.path(), &["start", "--practice", file, fingerprint]);
+    assert!(!worked, "{printed}");
+
+    let mut app = App::start(folder.path());
+    let run = app.wait_for_end();
+    assert_eq!(
+        (run.state, run.saved, run.requests),
+        (RunState::Finished, 1, 5)
+    );
+    // The records have the answer of the search, so the same order asks the source for nothing more.
+    let (worked, printed) = command(folder.path(), &["plan", "--practice", file]);
+    assert!(worked, "{printed}");
+    assert!(printed.contains("searches for reports: 0"), "{printed}");
+    assert!(printed.contains("NothingToGet"), "{printed}");
+}
+
+#[test]
+fn an_order_in_a_file_cannot_continue_a_run() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let mut order = order(Practice::Good);
+    order.continues = Some(1);
+    let file = folder.path().join("order.json");
+    let file = file.to_str().expect("a path of text");
+    std::fs::write(file, serde_json::to_vec(&order).expect("JSON")).expect("a file");
+    let (worked, printed) = command(folder.path(), &["plan", "--practice", file]);
+    assert!(!worked, "{printed}");
+}
+
+/// Writes an order in a file of a folder, and returns its path.
+fn written(folder: &Path, name: &str, order: &Order) -> String {
+    let file = folder.join(name);
+    std::fs::write(&file, serde_json::to_vec(order).expect("JSON")).expect("a file");
+    file.to_str().expect("a path of text").to_owned()
+}
+
+/// Returns the fingerprint that the command `plan` prints for an order in a file.
+fn printed_fingerprint(folder: &Path, file: &str) -> String {
+    let (worked, printed) = command(folder, &["plan", "--practice", file]);
+    assert!(worked, "{printed}");
+    printed
+        .lines()
+        .find_map(|line| line.strip_prefix("fingerprint: "))
+        .unwrap_or_else(|| panic!("{printed}"))
+        .to_owned()
+}
+
+#[test]
+fn an_order_in_a_file_does_not_start_after_a_run_that_stopped() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let cut = written(folder.path(), "cut.json", &order(Practice::PowerCut));
+    let fingerprint = printed_fingerprint(folder.path(), &cut);
+    let (worked, printed) = command(folder.path(), &["start", "--practice", &cut, &fingerprint]);
+    assert_eq!((worked, printed.as_str()), (true, "run 1\n"));
+    let mut app = App::start(folder.path());
+    let run = app.wait_for_end();
+    let reason = StopReason::Interrupted;
+    assert_eq!(run.state, RunState::Stopped { reason });
+
+    // The app can start another order. The command cannot, because a person did not look at the run that stopped.
+    let mut other = order(Practice::Good);
+    other.targets.pop();
+    let plan = app.plan(other.clone());
+    assert_eq!(plan.blocked, None);
+    let other = written(folder.path(), "other.json", &other);
+    for file in [&cut, &other] {
+        let (worked, printed) = command(folder.path(), &["plan", "--practice", file]);
+        assert!(worked, "{printed}");
+        assert!(
+            printed.contains("it cannot start: the run 1 of this source stopped"),
+            "{printed}"
+        );
+        assert!(!printed.contains("fingerprint"), "{printed}");
+    }
+    let (worked, printed) = command(
+        folder.path(),
+        &["start", "--practice", &other, &plan.fingerprint],
+    );
+    assert!(!worked, "{printed}");
+    assert_eq!(app.newest().id, run.id, "no run started");
+}
+
+#[test]
+fn an_order_in_a_file_starts_one_time() {
+    let folder = tempfile::tempdir().expect("a folder");
+    // The last day of the search is today, so a later search of the same days could find more reports.
+    let today = jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .date();
+    let mut order = order(Practice::Good);
+    order.targets.clear();
+    order.finds = vec![Find {
+        company: "GAMA".to_owned(),
+        from: today.checked_sub(jiff::Span::new().days(5)).expect("a day"),
+        to: today,
+    }];
+    let file = written(folder.path(), "order.json", &order);
+    let fingerprint = printed_fingerprint(folder.path(), &file);
+    let (worked, printed) = command(folder.path(), &["start", "--practice", &file, &fingerprint]);
+    assert_eq!((worked, printed.as_str()), (true, "run 1\n"));
+    let mut app = App::start(folder.path());
+    let run = app.wait_for_end();
+    assert_eq!(run.state, RunState::Finished);
+
+    let plan = app.plan(order);
+    assert_eq!(
+        (plan.blocked, plan.fingerprint.as_str()),
+        (None, fingerprint.as_str())
+    );
+    let (worked, printed) = command(folder.path(), &["plan", "--practice", &file]);
+    assert!(worked, "{printed}");
+    assert!(
+        printed.contains("it cannot start: the run 1 had this plan"),
+        "{printed}"
+    );
+    let (worked, printed) = command(folder.path(), &["start", "--practice", &file, &fingerprint]);
+    assert!(!worked, "{printed}");
     assert_eq!(app.newest().id, run.id, "no run started");
 }

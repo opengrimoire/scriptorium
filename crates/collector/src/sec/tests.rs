@@ -202,6 +202,7 @@ impl Setup {
             wait: find_source(false, SOURCE).unwrap().pipeline.wait,
             review: false,
             later_versions: false,
+            finds: Vec::new(),
             continues: None,
             practice: None,
         };

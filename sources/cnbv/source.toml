@@ -7,6 +7,8 @@ region = "mx"
 # The oldest report that an earlier search saw: WALMEX, on 2011-04-15. It can be a PDF, because XBRL starts in 2016.
 first_quarter = "2011-Q1"
 script = "working"
+# A run can search for the reports of a company in some days. One search is one request, with the waits of the other steps.
+finds = true
 file_ending = "zip"
 # The name that the program tells the site. It says what the program does, and it does not pretend to be a browser.
 client = "filing-reader/0.1"

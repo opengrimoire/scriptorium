@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use scriptorium_protocol::{
-    Command, Each, Event, RunId, RunState, Seconds, StepKind, StopReason, Target, Wait,
+    Command, Each, Event, Find, RunId, RunState, Seconds, StepKind, StopReason, Target, Wait,
 };
 
 use crate::config::Settings;
@@ -15,7 +15,7 @@ use crate::folders::Folders;
 use crate::plan::{
     Group, Job, Prepared, file_path, full_path, is_full, left_to_wait, original_path, since_rest,
 };
-use crate::records::{File, Listing, Original, Pace, Records};
+use crate::records::{File, Listing, Original, Pace, Records, Search};
 use crate::{Error, Result, check};
 
 /// Longest time between two looks at the commands of the person.
@@ -63,6 +63,11 @@ pub trait Script {
         Ok(Inside::Report)
     }
 
+    /// Gives the result of the last search for the reports that the source has, one time.
+    fn found(&mut self) -> Option<Found> {
+        None
+    }
+
     /// Gives the reports that the last answer listed. The records keep those that they do not know.
     fn listed(&mut self) -> Vec<Listing> {
         Vec::new()
@@ -77,6 +82,15 @@ pub trait Script {
     fn evidence(&mut self) -> Vec<Evidence> {
         Vec::new()
     }
+}
+
+/// The result of a search for the reports that a source has of a company.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// Reports in the answer.
+    pub reports: u32,
+    /// Whether the answer had as many reports as one answer can have, so the source can have more.
+    pub cut: bool,
 }
 
 /// A file that helps a person to see why a request failed.
@@ -268,6 +282,10 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
         let prepared = self.prepared;
         let mut left = prepared.plan.work.reports;
         for group in &prepared.groups {
+            if let Some(find) = &group.find {
+                self.find(group, find)?;
+                continue;
+            }
             let mut searched = false;
             for (done, job) in group.jobs.iter().enumerate() {
                 let is_here = loop {
@@ -282,7 +300,7 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
                         Ok(()) => break true,
                         Err(Halt::Skip) => break false,
                         Err(Halt::Refused { problem, asked }) if !self.memory.tried_again => {
-                            self.try_later(&problem, asked, &job.target)?;
+                            self.try_later(&problem, asked, Some(&job.target))?;
                         }
                         Err(halt) => return Err(halt),
                     }
@@ -298,10 +316,56 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
         Ok(())
     }
 
+    /// Searches for the reports that the source has of a company in some days, and records the answer. A refusal
+    /// has the same wait and the same single try as the one of a report. An answer that was cut stops the run: the
+    /// reports of the answer stay, and a person orders searches of fewer days for the others.
+    fn find(&mut self, group: &Group, find: &Find) -> Step<()> {
+        loop {
+            match self.make_ready(group, false, 0) {
+                Ok(()) => break,
+                Err(Halt::Refused { problem, asked }) if !self.memory.tried_again => {
+                    self.try_later(&problem, asked, None)?;
+                }
+                Err(halt) => return Err(halt),
+            }
+        }
+        // The source answered the search. The next refusal can wait again.
+        self.memory.tried_again = false;
+        let found = self.script.found().ok_or_else(|| {
+            Error::form("the script")("it searched for reports and it does not say what it found")
+        })?;
+        self.records.add_search(
+            self.prepared.definition.id,
+            &Search {
+                find: find.clone(),
+                found: found.reports,
+                cut: found.cut,
+                searched: self.world.now(),
+                run: self.run,
+            },
+        )?;
+        if found.cut {
+            return Err(Halt::Stop(Problem {
+                reason: StopReason::Unexpected,
+                detail: format!(
+                    "the search of {} from {} to {} gave {} reports, and the source gives no more in one answer. \
+                     These reports are saved. Search fewer days for the others",
+                    find.company, find.from, find.to, found.reports
+                ),
+            }));
+        }
+        Ok(())
+    }
+
     /// Waits a long time after a refusal that can end by itself, and records both. The run then asks again for the
-    /// report that it was on, from its first step. It does this one time: a refusal that comes before a report ends
-    /// stops the run. The wait is never shorter than the one that the source asked for.
-    fn try_later(&mut self, problem: &Problem, asked: Option<u64>, target: &Target) -> Step<()> {
+    /// report or the search that it was on, from its first step. It does this one time: a refusal that comes before
+    /// a report or a search ends stops the run. The wait is never shorter than the one that the source asked for.
+    fn try_later(
+        &mut self,
+        problem: &Problem,
+        asked: Option<u64>,
+        target: Option<&Target>,
+    ) -> Step<()> {
         let chosen = self
             .world
             .random(self.prepared.definition.pipeline.try_again)?;
@@ -310,7 +374,7 @@ impl<W: World, S: Script + ?Sized> Engine<'_, W, S> {
         self.records.note_refusal(
             self.run,
             self.world.now(),
-            Some(target),
+            target,
             &problem.detail,
             millis,
             step,

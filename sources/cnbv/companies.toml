@@ -10,4 +10,7 @@ company = [
   { id = "GMEXICO", name = "Grupo México" },
   { id = "CEMEX", name = "Cemex" },
   { id = "GRUMA", name = "Gruma" },
+  # Companies of finance. They have no report in the lists yet: a search of a run finds them.
+  { id = "GFNORTE", name = "Grupo Financiero Banorte" },
+  { id = "GNP", name = "Grupo Nacional Provincial" },
 ]

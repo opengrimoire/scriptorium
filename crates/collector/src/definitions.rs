@@ -74,6 +74,8 @@ pub struct Definition {
     pub region: String,
     /// First quarter that the source can have, if its lists are not here from the start.
     pub first_quarter: Option<Quarter>,
+    /// Whether a run can search for the reports that the source has of a company.
+    pub finds: bool,
     /// What the script can do now.
     pub script: ScriptState,
     /// The steps, with the limit of the code.
@@ -137,6 +139,8 @@ struct SourceFile {
     region: String,
     first_quarter: Option<Quarter>,
     script: ScriptState,
+    #[serde(default)]
+    finds: bool,
     file_ending: Option<String>,
     client: Option<String>,
     pipeline: Pipeline,
@@ -240,6 +244,7 @@ fn definition(
         region: file.region,
         first_quarter: file.first_quarter,
         script: file.script,
+        finds: file.finds,
         pipeline,
         file_ending: file.file_ending,
         client: file.client,
