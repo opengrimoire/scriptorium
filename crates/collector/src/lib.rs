@@ -20,6 +20,7 @@ pub mod html;
 pub mod http;
 pub mod import;
 pub mod numbers;
+pub mod order;
 pub mod plan;
 pub mod practice;
 pub mod records;

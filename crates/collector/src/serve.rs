@@ -1,8 +1,8 @@
 //! Answers one app over a pair of pipes, and tells it when something changes.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::process::{Child, Command as Process, Stdio};
+use std::fs::{self, File};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::process::Child;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,7 +21,7 @@ use crate::folders::Folders;
 use crate::grimoire::{Grimoire, Stored};
 use crate::plan::{full_path, prepare};
 use crate::records::Records;
-use crate::work::failure;
+use crate::work::{failure, spawn};
 use crate::xbrl::Instance;
 use crate::{Error, Result, catalog, check, cnbv, numbers, practice, recovery, sec, text};
 
@@ -334,54 +334,10 @@ impl Server {
 
     /// Starts the process of a run, and passes on its first line. That process checks the plan again.
     fn start(&mut self, plan: &Plan) -> Result<Reply> {
-        let program = std::env::current_exe().map_err(Error::form("this program"))?;
-        let errors = self.folders.worker_errors();
-        if let Some(folder) = errors.parent() {
-            fs::create_dir_all(folder).map_err(Error::at(folder))?;
-        }
-        let log = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&errors)
-            .map_err(Error::at(&errors))?;
-        let mut process = Process::new(&program);
-        process
-            .arg("work")
-            .args(self.folders.is_practice().then_some("--practice"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(log);
-        detach(&mut process);
-        let mut child = process.spawn().map_err(Error::at(&program))?;
-        let text = serde_json::to_vec(plan).map_err(Error::form("the plan"))?;
-        if let Some(mut input) = child.stdin.take() {
-            input.write_all(&text).map_err(Error::form("the run"))?;
-        }
-        let mut line = String::new();
-        if let Some(output) = child.stdout.take() {
-            BufReader::new(output)
-                .read_line(&mut line)
-                .map_err(Error::form("the run"))?;
-        }
+        let (child, reply) = spawn(&self.folders, plan)?;
         self.children.push(child);
-        serde_json::from_str(&line).map_err(Error::form("the run"))
+        Ok(reply)
     }
-}
-
-/// Lets the run live when the connection ends.
-#[cfg(unix)]
-fn detach(process: &mut Process) {
-    use std::os::unix::process::CommandExt;
-    process.process_group(0);
-}
-
-/// Lets the run live when the app ends, without a window of its own.
-#[cfg(windows)]
-fn detach(process: &mut Process) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    process.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
 }
 
 fn chunk(stored: &Stored, offset: u64) -> Result<Chunk> {

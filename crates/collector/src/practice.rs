@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use jiff::ToSpan;
 use jiff::civil::Date;
-use scriptorium_protocol::{Practice, Quarter, Section, StepKind, StopReason, Table};
+use scriptorium_protocol::{Find, Practice, Quarter, Section, StepKind, StopReason, Table};
 
-use crate::engine::{Call, Problem, Reaction, Script};
+use crate::engine::{Call, Found, Problem, Reaction, Script};
 use crate::plan::{Job, find_source};
 use crate::records::{Listing, Records};
 use crate::report::{Zeros, sections};
@@ -75,6 +75,22 @@ fn first_day_after(quarter: Quarter) -> Result<Date> {
     Date::new(next.year(), (next.number() - 1) * 3 + 1, 1).map_err(Error::form("the practice"))
 }
 
+/// Counts the reports that the invented source got from a company in the days of a search. They are all in its
+/// list from the start, so the search adds none.
+fn invented(find: &Find) -> Result<u32> {
+    let first: Quarter = FIRST.parse().map_err(Error::form("the practice"))?;
+    let mut reports = 0;
+    for step in 0..QUARTERS {
+        let quarter = first
+            .plus(step)
+            .ok_or_else(|| Error::form("the practice")("a quarter"))?;
+        if (find.from..=find.to).contains(&sent(quarter)?) {
+            reports += 1;
+        }
+    }
+    Ok(reports)
+}
+
 /// The script of the invented source.
 #[derive(Debug)]
 pub struct PracticeScript {
@@ -85,6 +101,8 @@ pub struct PracticeScript {
     times: u32,
     /// Requests for the page of a report.
     pages: u32,
+    /// Result of the last search for the reports of a company, until the engine takes it.
+    found: Option<Found>,
     answer: Duration,
 }
 
@@ -101,6 +119,7 @@ impl PracticeScript {
                 1
             },
             pages: 0,
+            found: None,
             answer: ANSWER,
         }
     }
@@ -126,6 +145,12 @@ impl Script for PracticeScript {
             (StepKind::File, Some(job)) => format!("{site}/files/{}.xbrl", job.report),
             (_, Some(job)) => format!("{site}/reports/{}", job.report),
             (StepKind::Open, None) => site.to_owned(),
+            (_, None) if call.group.find.is_some() => {
+                let days = call.group.find.as_ref().map_or_else(String::new, |find| {
+                    format!("&from={}&to={}", find.from, find.to)
+                });
+                format!("{site}/search?company={}{days}", call.group.company)
+            }
             (_, None) => format!(
                 "{site}/search?company={}&year={}",
                 call.group.company,
@@ -136,6 +161,25 @@ impl Script for PracticeScript {
 
     fn ask(&mut self, call: &Call<'_>, address: &str) -> Reaction {
         thread::sleep(self.answer);
+        if let (StepKind::Search, Some(find)) = (call.step, &call.group.find) {
+            match invented(find) {
+                Ok(reports) => {
+                    self.found = Some(Found {
+                        reports,
+                        cut: false,
+                    });
+                }
+                Err(error) => {
+                    return Reaction {
+                        problem: Some(Problem {
+                            reason: StopReason::Unexpected,
+                            detail: error.to_string(),
+                        }),
+                        ..Reaction::default()
+                    };
+                }
+            }
+        }
         if call.step == StepKind::Page {
             self.pages += 1;
             let trouble = match self.practice {
@@ -179,6 +223,10 @@ impl Script for PracticeScript {
             },
             ..Reaction::default()
         }
+    }
+
+    fn found(&mut self) -> Option<Found> {
+        self.found.take()
     }
 
     fn naming_file(&mut self) {

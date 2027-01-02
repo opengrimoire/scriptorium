@@ -12,13 +12,15 @@ use scriptorium_collector::grimoire::Grimoire;
 use scriptorium_collector::plan::find_source;
 use scriptorium_collector::records::Records;
 use scriptorium_collector::sec::{self, holdings, readings};
-use scriptorium_collector::{Error, Result, cnbv, extract, import, serve, work};
+use scriptorium_collector::{Error, Result, cnbv, extract, import, order, serve, work};
 
 const HELP: &str = "\
 Use: scriptorium-collector <command>
 
   serve [--practice]                      Answer the app over standard input and output.
   work [--practice]                       Follow the plan in standard input. Only `serve` uses it.
+  plan [--practice] <order file>          Say what the run of an order needs: its requests, its time and its fingerprint. It asks no source.
+  start [--practice] <order file> <fingerprint>  Start the run of an order, with the limits of a run of the app. The fingerprint is the one that `plan` gave.
   import-cnbv <list.tsv> <first quarter>  Add the reports that an earlier search found.
   import-sec <folder>                     Add the reports in the lists of the SEC that are in a folder.
   names-cnbv <version>                    Get the files with the names of the lines of the reports of CNBV.
@@ -47,6 +49,10 @@ fn run(arguments: &[&str]) -> Result<()> {
         ["serve", "--practice"] => serve::serve(Folders::of_person(true)?, stdin(), stdout()),
         ["work"] => work::work(&Folders::of_person(false)?, stdin(), stdout()),
         ["work", "--practice"] => work::work(&Folders::of_person(true)?, stdin(), stdout()),
+        ["plan", file] => plan(false, file),
+        ["plan", "--practice", file] => plan(true, file),
+        ["start", file, fingerprint] => start(false, file, fingerprint),
+        ["start", "--practice", file, fingerprint] => start(true, file, fingerprint),
         ["import-cnbv", list, from] => {
             let from = from.parse().map_err(Error::form("the first quarter"))?;
             let count = import::cnbv(&mut records()?, list.as_ref(), from)?;
@@ -148,6 +154,22 @@ fn run(arguments: &[&str]) -> Result<()> {
             Err(Error::NotFound("the command".to_owned()))
         }
     }
+}
+
+/// Says what the run of the order of a file needs.
+fn plan(practice: bool, file: &str) -> Result<()> {
+    let planned = order::plan(&Folders::of_person(practice)?, file.as_ref())?;
+    for line in order::lines(&planned) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// Starts the run of the order of a file. The run goes on when this command ends.
+fn start(practice: bool, file: &str, fingerprint: &str) -> Result<()> {
+    let run = order::start(&Folders::of_person(practice)?, file.as_ref(), fingerprint)?;
+    println!("run {run}");
+    Ok(())
 }
 
 /// Writes the files of the numbers of a source, and says what the folder of each company has.

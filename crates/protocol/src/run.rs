@@ -1,6 +1,7 @@
 //! Executions of a script: their plan, their state and their log.
 
 use jiff::Timestamp;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 use crate::{Check, Estimate, Pipeline, Quarter, SourceId, Wait, Work};
@@ -22,10 +23,25 @@ pub struct Order {
     /// Tells whether the run also gets the later versions of each quarter. An order of an older version does not say it.
     #[serde(default)]
     pub later_versions: bool,
+    /// Searches for the reports that the source lists. The run does them first. An order of an older version has none.
+    #[serde(default)]
+    pub finds: Vec<Find>,
     /// The stopped run that goes on with this order. It keeps its number and its log.
     pub continues: Option<RunId>,
     /// What a practice run meets. A real run has none.
     pub practice: Option<Practice>,
+}
+
+/// A search for the reports that a source got from a company in some days. Its answer tells which reports exist. It
+/// gets no report.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Find {
+    /// Company, by its short name.
+    pub company: String,
+    /// First day in which the source got the reports.
+    pub from: Date,
+    /// Last day in which the source got the reports.
+    pub to: Date,
 }
 
 /// One report to get.

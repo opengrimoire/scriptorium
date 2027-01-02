@@ -156,6 +156,7 @@ pub fn run(id: RunId, state: RunState) -> Run {
                 wait: WAIT,
                 review: true,
                 later_versions: false,
+                finds: Vec::new(),
                 continues: None,
                 practice: None,
             },

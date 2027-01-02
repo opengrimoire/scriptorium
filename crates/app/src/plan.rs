@@ -111,6 +111,10 @@ impl PlanView {
             wait,
             review: old.is_none_or(|order| order.review),
             later_versions: old.is_some_and(|order| order.later_versions),
+            // Only a run that continues has searches, because the map cannot ask for one.
+            finds: continues
+                .map(|order| order.finds.clone())
+                .unwrap_or_default(),
             // A practice of a problem continues without it.
             practice: practice.then(|| {
                 old.filter(|_| continues.is_none())

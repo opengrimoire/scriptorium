@@ -321,6 +321,7 @@ fn run(fault: Fault) -> Done {
         wait: find_source(false, SOURCE).unwrap().pipeline.wait,
         review: false,
         later_versions: false,
+        finds: Vec::new(),
         continues: None,
         practice: None,
     };
@@ -693,4 +694,272 @@ fn a_refusal_that_passes_costs_a_long_wait_and_one_new_session() {
         .unexpected()
         .join("cnbv/1/answer");
     assert!(kept.is_file(), "the refused answer stays");
+}
+
+/// A row of the answer to a search: report, ticker, time and title.
+type FoundRow<'a> = (&'a str, &'a str, &'a str, &'a str);
+
+/// The rows that the site has for WALMEX from April to July of 2026, with the newest one first.
+const FOUND: [FoundRow<'static>; 3] = [
+    (
+        "477200",
+        "WALMEX",
+        "22/07/2026 04:10:00 p. m.",
+        "Constancia informaci&#243;n financiera Trimestral 2Q 2026",
+    ),
+    (
+        "477115",
+        "WALMEX",
+        "22/07/2026 03:07:00 p. m.",
+        "Informaci&#243;n financiera Trimestral 2Q 2026",
+    ),
+    (
+        "470000",
+        "WALMEX",
+        "28/04/2026 08:00:00 a. m.",
+        "Reporte trimestral",
+    ),
+];
+
+/// The answer to a search with some rows. The hidden field names `named` of them.
+fn table(rows: &[FoundRow<'_>], named: usize) -> Vec<u8> {
+    let mut content = String::new();
+    for (place, (report, ticker, received, title)) in rows.iter().enumerate() {
+        write!(
+            content,
+            "<tr id=\"ctl00_DefaultPlaceholder_GridViewResultados_DXDataRow{place}\" class=\"dxgvDataRow\">\n\
+             <td class=\"dxgv\" align=\"center\"><font face=\"Arial\">{received}</font></td>\
+             <td class=\"dxgv\"><font face=\"Arial\">{ticker} </font></td><td class=\"dxgv\"><font face=\"Arial\"> \
+             <a href=\"javascript:void(0);\" onclick=\"callbackPanel.PerformCallback({report})\"> {title} </a> </font></td> </tr>"
+        )
+        .unwrap();
+    }
+    let ids: Vec<_> = rows
+        .iter()
+        .take(named)
+        .map(|(report, ..)| format!("&#39;{report}&#39;"))
+        .collect();
+    let content = format!(
+        "<input type=\"hidden\" name=\"ctl00$DefaultPlaceholder$GridViewResultados$DXKVInput\" value=\"[{}]\" /><table>{content}</table>",
+        ids.join(",")
+    );
+    page(&content, "found")
+}
+
+struct Searched {
+    run: Run,
+    detail: Option<String>,
+    listings: Vec<Listing>,
+    searches: Vec<crate::records::Search>,
+    requests: usize,
+}
+
+/// Searches the reports that WALMEX sent from 2026-04-28 to 2026-07-22, at a site that answers the search with
+/// `answer`.
+fn search(answer: &[u8]) -> Searched {
+    let answer = answer.to_vec();
+    search_with(move |_| answer.clone())
+}
+
+/// Does the same search at a site that answers each search with what `answer` gives for its number, from 1.
+fn search_with(mut answer: impl FnMut(u32) -> Vec<u8> + Send + 'static) -> Searched {
+    let usual = found(Fault::None);
+    let mut searches = 0_u32;
+    let site = Site::new(move |heard| {
+        let reply = behave(heard, Fault::None);
+        // The site checked the form of the search. Only its rows are other ones.
+        if reply == usual {
+            searches += 1;
+            answer(searches)
+        } else {
+            reply
+        }
+    });
+    let folder = tempfile::tempdir().unwrap();
+    let folders = Folders::new(folder.path(), folder.path(), false);
+    let mut records = Records::open(&folders.records()).unwrap();
+    let settings = Settings {
+        keep_free_megabytes: 0,
+        ..Settings::default()
+    };
+    let order = Order {
+        source: SOURCE.to_owned(),
+        targets: Vec::new(),
+        wait: find_source(false, SOURCE).unwrap().pipeline.wait,
+        review: false,
+        later_versions: false,
+        finds: vec![Find {
+            company: "WALMEX".to_owned(),
+            from: "2026-04-28".parse().unwrap(),
+            to: "2026-07-22".parse().unwrap(),
+        }],
+        continues: None,
+        practice: None,
+    };
+    let start: Timestamp = "2026-12-27T12:00:00Z".parse().unwrap();
+    let mut prepared = prepare(&folders, &settings, &records, order, start).unwrap();
+    assert_eq!(prepared.plan.blocked, None);
+    assert_eq!(prepared.plan.groups, [0]);
+    prepared.definition.site = format!("{}{PAGE}", site.origin);
+    let id = records.start_run(&prepared.plan, start).unwrap();
+    let clock = Rc::new(Cell::new(start));
+    Engine {
+        world: &mut TestWorld(clock),
+        script: &mut CnbvScript::new(&prepared.definition).unwrap(),
+        records: &mut records,
+        folders: &folders,
+        settings: &settings,
+        prepared: &prepared,
+        run: id,
+        memory: Memory::default(),
+    }
+    .work()
+    .unwrap();
+    let last = records.log(id, 0).unwrap().pop().unwrap();
+    Searched {
+        run: records.run(id).unwrap(),
+        detail: match last.event {
+            scriptorium_protocol::Event::Stopped { detail, .. } => detail,
+            _ => None,
+        },
+        listings: records.listings(SOURCE).unwrap(),
+        searches: records.searches(SOURCE).unwrap(),
+        requests: site.heard().len(),
+    }
+}
+
+#[test]
+fn a_search_saves_the_reports_that_the_site_has() {
+    let done = search(&table(&FOUND, 3));
+    assert_eq!(done.run.state, RunState::Finished, "{:?}", done.detail);
+    // The first page and the search.
+    assert_eq!((done.run.requests, done.requests), (2, 2));
+    let mut listings: Vec<_> = done
+        .listings
+        .iter()
+        .map(|listing| {
+            (
+                listing.quarter.to_string(),
+                listing.rank,
+                listing.report.as_str(),
+                listing.received.as_str(),
+            )
+        })
+        .collect();
+    listings.sort();
+    // The title of the oldest row names no quarter, so its day gives it. The certificate comes after the report.
+    assert_eq!(
+        listings,
+        [
+            ("2026-Q1".to_owned(), 1, "470000", "2026-04-28T08:00"),
+            ("2026-Q2".to_owned(), 1, "477115", "2026-07-22T15:07"),
+            ("2026-Q2".to_owned(), 2, "477200", "2026-07-22T16:10"),
+        ]
+    );
+    assert!(!done.listings[0].title.is_empty(), "{:?}", done.listings);
+    let [search] = &done.searches[..] else {
+        panic!("{:?}", done.searches);
+    };
+    assert_eq!(
+        (search.found, search.cut, search.run),
+        (3, false, done.run.id)
+    );
+}
+
+#[test]
+fn a_search_without_reports_is_an_answer() {
+    let done = search(&table(&[], 0));
+    assert_eq!(done.run.state, RunState::Finished, "{:?}", done.detail);
+    assert_eq!(done.listings, []);
+    assert_eq!(done.searches[0].found, 0);
+}
+
+#[test]
+fn an_answer_that_is_not_of_the_search_saves_nothing() {
+    let stopped = RunState::Stopped {
+        reason: scriptorium_protocol::StopReason::Unexpected,
+    };
+    let mut other_company = FOUND;
+    other_company[1].1 = "AMX";
+    let mut other_day = FOUND;
+    other_day[2].2 = "24/07/2026 08:00:00 a. m.";
+    let mut other_time = FOUND;
+    other_time[0].2 = "yesterday";
+    let mut other_link = FOUND.to_vec();
+    other_link.swap(0, 1);
+    let cases = [
+        (table(&other_company, 3), "is of \"AMX\" and not of WALMEX"),
+        (table(&other_day, 3), "is not a day of the search"),
+        (table(&other_time, 3), "has the time"),
+        (table(&FOUND, 2), "names 2 reports and its table has"),
+        (page("<table></table>", "found"), "no table of reports"),
+    ];
+    for (answer, words) in cases {
+        let done = search(&answer);
+        assert_eq!(done.run.state, stopped, "{words}");
+        let detail = done.detail.unwrap_or_default();
+        assert!(detail.contains(words), "{detail}");
+        assert_eq!(
+            (done.listings.len(), done.searches.len()),
+            (0, 0),
+            "{words}"
+        );
+        // Nothing goes out after the answer that the script does not know.
+        assert_eq!(done.requests, 2, "{words}");
+    }
+    // The hidden field names the reports in another order than the links of the rows.
+    let text = String::from_utf8(table(&other_link, 3)).unwrap();
+    let text = text.replace(
+        "[&#39;477115&#39;,&#39;477200&#39;",
+        "[&#39;477200&#39;,&#39;477115&#39;",
+    );
+    let done = search(text.as_bytes());
+    assert_eq!(done.run.state, stopped);
+    assert!(done.detail.unwrap_or_default().contains("opens the report"));
+}
+
+#[test]
+fn a_full_answer_keeps_its_reports_and_asks_for_fewer_days() {
+    let rows: Vec<(String, String)> = (0..20_u32)
+        .map(|place| {
+            (
+                format!("{}", 477_000 + place),
+                format!("{:02}/06/2026 10:00:00 a. m.", place + 1),
+            )
+        })
+        .collect();
+    let rows: Vec<FoundRow<'_>> = rows
+        .iter()
+        .map(|(report, received)| (report.as_str(), "WALMEX", received.as_str(), "Reporte"))
+        .collect();
+    let done = search(&table(&rows, 20));
+    assert!(matches!(done.run.state, RunState::Stopped { .. }));
+    let detail = done.detail.unwrap_or_default();
+    assert!(detail.contains("Search fewer days"), "{detail}");
+    assert_eq!(done.listings.len(), 20);
+    assert_eq!((done.searches[0].found, done.searches[0].cut), (20, true));
+}
+
+#[test]
+fn a_refused_search_is_sent_one_time_more_after_a_long_wait() {
+    let done = search_with(|search| match search {
+        1 => answer(403, "", b"The request is blocked."),
+        _ => table(&FOUND, 3),
+    });
+    assert_eq!(done.run.state, RunState::Finished, "{:?}", done.detail);
+    // The first page and the search, two times.
+    assert_eq!((done.run.requests, done.requests), (4, 4));
+    assert_eq!((done.listings.len(), done.searches.len()), (3, 1));
+
+    let done = search_with(|_| answer(403, "", b"The request is blocked."));
+    assert_eq!(
+        done.run.state,
+        RunState::Stopped {
+            reason: scriptorium_protocol::StopReason::Refused
+        },
+        "{:?}",
+        done.detail
+    );
+    assert_eq!((done.run.requests, done.requests), (4, 4));
+    assert_eq!((done.listings.len(), done.searches.len()), (0, 0));
 }

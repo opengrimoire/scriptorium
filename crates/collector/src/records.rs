@@ -8,10 +8,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use jiff::Timestamp;
+use jiff::civil::Date;
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use scriptorium_protocol::{
-    Check, Command, Entry, Event, Finding, Plan, Quarter, Run, RunId, RunState, StopReason, Target,
+    Check, Command, Entry, Event, Find, Finding, Plan, Quarter, Run, RunId, RunState, StopReason,
+    Target,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -23,7 +25,7 @@ use crate::{Error, Result};
 const BUSY: Duration = Duration::from_secs(10);
 
 /// The changes of the form of the records, in order. An old file gets the ones that it does not have.
-const FORMS: [&str; 4] = ["
+const FORMS: [&str; 5] = ["
 CREATE TABLE listings (
     source TEXT NOT NULL,
     report TEXT NOT NULL,
@@ -129,6 +131,21 @@ UPDATE entries
 SET event = json_set(event, '$.check.changed', json_extract(event, '$.check.failed'), '$.check.failed', 0)
 WHERE json_extract(event, '$.event') = 'checked' AND json_extract(event, '$.check.result') = 'done';
 DELETE FROM checks;
+", "
+-- Searches for the reports of a company. A search of the same days replaces the earlier one.
+CREATE TABLE searches (
+    source TEXT NOT NULL,
+    company TEXT NOT NULL,
+    first TEXT NOT NULL,
+    last TEXT NOT NULL,
+    -- Reports in the answer.
+    found INTEGER NOT NULL,
+    -- 1 if the answer had as many reports as one answer can have, so the source can have more.
+    cut INTEGER NOT NULL,
+    searched TEXT NOT NULL,
+    run INTEGER NOT NULL REFERENCES runs (id),
+    PRIMARY KEY (source, company, first, last)
+) STRICT;
 "];
 
 /// A report that a source listed.
@@ -148,6 +165,21 @@ pub struct Listing {
     pub address: Option<String>,
     /// Order among the reports of the quarter, from 1.
     pub rank: u32,
+}
+
+/// A search for the reports of a company that a run did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Search {
+    /// The company and the days.
+    pub find: Find,
+    /// Reports in the answer.
+    pub found: u32,
+    /// Whether the answer had as many reports as one answer can have, so the source can have more.
+    pub cut: bool,
+    /// When the source answered.
+    pub searched: Timestamp,
+    /// The run that searched.
+    pub run: RunId,
 }
 
 /// An original that is on the disk.
@@ -893,6 +925,59 @@ impl Records {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Records a search for the reports of a company, in the place of an earlier one of the same days.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the records cannot be written.
+    pub fn add_search(&mut self, source: &str, search: &Search) -> Result<()> {
+        self.change(|transaction| {
+            transaction.execute(
+                "INSERT INTO searches (source, company, first, last, found, cut, searched, run)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT (source, company, first, last) DO UPDATE
+                 SET found = excluded.found, cut = excluded.cut, searched = excluded.searched, run = excluded.run",
+                params![
+                    source,
+                    search.find.company,
+                    search.find.from.to_string(),
+                    search.find.to.to_string(),
+                    search.found,
+                    search.cut,
+                    search.searched.to_string(),
+                    search.run,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Returns the searches for reports that the runs of a source did.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the records cannot be read.
+    pub fn searches(&self, source: &str) -> Result<Vec<Search>> {
+        let mut statement = self.connection.prepare(
+            "SELECT company, first, last, found, cut, searched, run FROM searches
+             WHERE source = ?1 ORDER BY company, first, last",
+        )?;
+        let rows = statement.query_map([source], |row| {
+            Ok(Search {
+                find: Find {
+                    company: row.get(0)?,
+                    from: row.get::<_, Text<Date>>(1)?.0,
+                    to: row.get::<_, Text<Date>>(2)?.0,
+                },
+                found: row.get(3)?,
+                cut: row.get(4)?,
+                searched: row.get::<_, Text<Timestamp>>(5)?.0,
+                run: row.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     /// Records that a document of a list is not a report. The lists do not show it again.

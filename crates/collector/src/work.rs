@@ -1,6 +1,8 @@
 //! The process of one run. It starts from a confirmed plan, and lives longer than the connection that started it.
 
-use std::io::{Read, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, Command as Process, Stdio};
 use std::thread;
 use std::time::Duration;
 
@@ -22,6 +24,62 @@ use crate::{Error, Result};
 /// A process that looks for interrupted runs holds the lock for a moment, so one more try can work.
 const TRIES: u32 = 10;
 const BETWEEN_TRIES: Duration = Duration::from_millis(200);
+
+/// Starts the process of a run, and returns it with its first line. That process checks the plan again, so a plan
+/// that changed or that is blocked starts nothing. The app and the command line start a run only here.
+///
+/// # Errors
+///
+/// Fails if the process cannot start, or if it says nothing that this program knows.
+pub fn spawn(folders: &Folders, plan: &Plan) -> Result<(Child, Reply)> {
+    let program = std::env::current_exe().map_err(Error::form("this program"))?;
+    let errors = folders.worker_errors();
+    if let Some(folder) = errors.parent() {
+        fs::create_dir_all(folder).map_err(Error::at(folder))?;
+    }
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&errors)
+        .map_err(Error::at(&errors))?;
+    let mut process = Process::new(&program);
+    process
+        .arg("work")
+        .args(folders.is_practice().then_some("--practice"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(log);
+    detach(&mut process);
+    let mut child = process.spawn().map_err(Error::at(&program))?;
+    let text = serde_json::to_vec(plan).map_err(Error::form("the plan"))?;
+    if let Some(mut input) = child.stdin.take() {
+        input.write_all(&text).map_err(Error::form("the run"))?;
+    }
+    let mut line = String::new();
+    if let Some(output) = child.stdout.take() {
+        BufReader::new(output)
+            .read_line(&mut line)
+            .map_err(Error::form("the run"))?;
+    }
+    let reply = serde_json::from_str(&line).map_err(Error::form("the run"))?;
+    Ok((child, reply))
+}
+
+/// Lets the run live when the connection ends.
+#[cfg(unix)]
+fn detach(process: &mut Process) {
+    use std::os::unix::process::CommandExt;
+    process.process_group(0);
+}
+
+/// Lets the run live when the app ends, without a window of its own.
+#[cfg(windows)]
+fn detach(process: &mut Process) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    process.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+}
 
 /// Reads a plan, says in one line whether it starts, and follows it to its end.
 ///
